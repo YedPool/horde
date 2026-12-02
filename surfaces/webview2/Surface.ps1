@@ -304,6 +304,19 @@ function Clear-HordeWebView2HeldFiles {
     $script:HordeWebView2Held = @()
 }
 
+function Get-HordeWebView2RuntimeRefusal {
+    # Why this runtime shows no window, or "" under Windows PowerShell 5.1 - the only runtime this surface
+    # is written for (T-0544). HordeSurfaceForm is compiled by Add-Type -ReferencedAssemblies
+    # System.Windows.Forms, which on .NET 10 (PowerShell 7) stops with CS0012 ('Component' is defined in
+    # System.ComponentModel.Primitives, which is not referenced), measured 2026-12-02: the window suite
+    # had never been green under 7. Core references were not added; the surface says so instead, before
+    # anything is compiled or loaded, as files/Key.ps1 (Get-HordeFilesRuntimeRefusal) does.
+    # -Edition and -Version are for a test that must ask of a runtime it is not running under.
+    param([string]$Edition = ("" + $PSVersionTable.PSEdition), [string]$Version = ("" + $PSVersionTable.PSVersion))
+    if ($Edition -ceq "Desktop") { return "" }
+    return ("the window surface runs under Windows PowerShell 5.1 only, and this is PowerShell " + $Version + ": its window class cannot be built here. Nothing was loaded and no window was opened; run the command with powershell.exe")
+}
+
 function Import-HordeWebView2Libraries {
     # Check the pinned files, then load them. Returns "" when they are loaded, or why they were not.
     # THE CHECK COMES FIRST, every time: nothing of the folder is loaded unless all of it matches.
@@ -312,7 +325,10 @@ function Import-HordeWebView2Libraries {
     # loaded by path. -Hold keeps all three open after this returns, for a caller that goes on to
     # start the engine, because the third file is loaded only then; that caller lets go with
     # Clear-HordeWebView2HeldFiles once the engine is up. Without -Hold they are let go here.
-    param([string]$Folder = $script:HordeWebView2LibFolder, [switch]$Hold)
+    param([string]$Folder = $script:HordeWebView2LibFolder, [switch]$Hold, [string]$Edition = ("" + $PSVersionTable.PSEdition))
+    # BEFORE the check, the load and the Add-Type below: a refusal, never a compile error.
+    $wrongRuntime = Get-HordeWebView2RuntimeRefusal -Edition $Edition
+    if ($wrongRuntime -ne "") { return $wrongRuntime }
     Clear-HordeWebView2HeldFiles
     $libs = Test-HordeWebView2Libraries -Folder $Folder -Hold
     if (-not $libs.ok) { return $libs.reason }
@@ -773,8 +789,10 @@ function Get-HordeWebView2Window {
 function Open-HordeWebView2Surface {
     # Show -Spec and return when the window has been closed: { state; reason } (surfaces/Port.ps1).
     # -LibFolder is the pinned files' folder, for a test that hands it a folder it damaged.
-    param([Parameter(Mandatory = $true)]$Spec, [string]$LibFolder = $script:HordeWebView2LibFolder)
+    param([Parameter(Mandatory = $true)]$Spec, [string]$LibFolder = $script:HordeWebView2LibFolder, [string]$Edition = ("" + $PSVersionTable.PSEdition))
     $fail = { param([string]$Why) return [pscustomobject]@{ state = "failed"; reason = $Why } }
+    $wrongRuntime = Get-HordeWebView2RuntimeRefusal -Edition $Edition
+    if ($wrongRuntime -ne "") { return (& $fail $wrongRuntime) }
     if ($null -ne $script:HordeWebView2) { return (& $fail "this process already shows a window; one process shows one") }
     if ([System.Threading.Thread]::CurrentThread.GetApartmentState() -ne [System.Threading.ApartmentState]::STA) { return (& $fail "the window needs a single-threaded apartment, which Windows PowerShell gives unless it was started with -MTA") }
     $noFolder = Test-HordeWebView2DataFolder -Path $Spec.dataFolder
