@@ -1074,6 +1074,26 @@ exit $code
     Check ($kNight -like "*Fix/Bk bisect pytest-node|tests/test_b.py::test_c at ???????? not run: the night has no room for it (needs 1800 s*") ("T-0514 (c): a bisect step the clock stopped says so (" + (@($kNight -split "`n" | Where-Object { $_ -like "*bisect*" }) -join " | ") + ")")
     Check ($kNight -like "*Fix/Bk bisect pytest-node|tests/test_b.py::test_c -> inconclusive  in 0 runs*") "T-0514 (c): and counts 0 runs, not 1"
 
+    # T-0538: pytest-all LOGS ITS OWN VERDICT LINE like every other unit (T-0519: nightly.log said nothing when it finished, so
+    # a reader could not see that it passed or how long it took). Same gate as the bisect nights above: exit.txt 0 = no red
+    # node, 1 = one red node. The run-level verdict stays green either way; only the log line differs.
+    function Invoke-PytestAllLineNight { param([string]$Name, [string]$Exit)
+        $dir = Join-Path $bc $Name; [void][System.IO.Directory]::CreateDirectory($dir)
+        $org = Join-Path $dir "origin"; [void][System.IO.Directory]::CreateDirectory($org)
+        [void](Git $org @("init", "-q", "-b", "main")); [System.IO.File]::WriteAllText((Join-Path $org "a.txt"), "base"); [void](Git $org @("add", "-A")); [void](Git $org @("commit", "-q", "-m", "base"))
+        $wr = Join-Path $dir "wr"
+        & git.exe clone -q $org (Join-Path $wr ("Fix__" + $Name + "\tree")); if ($LASTEXITCODE -ne 0) { throw "clone failed" }
+        [System.IO.File]::WriteAllText((Join-Path $bc "exit.txt"), $Exit)
+        if (Test-Path -LiteralPath (Join-Path $bc "giveup.txt")) { Remove-Item -LiteralPath (Join-Path $bc "giveup.txt") -Force }
+        [void]@(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\NightlyNet.ps1") -AtTime $qNight.ToString("s") -NoTell -CoverageFloorPercent 0 -WorkRoot $wr -HeavySlotScript $bcGate -Repos ("Fix/" + $Name + ":pytest:main") -BisectReserveMinutes 0 -RunSeconds 60 -LongRunSeconds 60 -MutexName ("Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N")))
+        return [System.IO.File]::ReadAllText((Join-Path $wr "nightly.log"))
+    }
+    $tg = Invoke-PytestAllLineNight -Name "Tg" -Exit "0"
+    Check ($tg -match 'Fix/Tg pytest-all -> green in \d+ s\r?\n') ("T-0538: a pytest-all with no red node logs 'pytest-all -> green in N s' (" + (@($tg -split "`n" | Where-Object { $_ -like "*pytest-all*" }) -join " | ") + ")")
+    $tr = Invoke-PytestAllLineNight -Name "Tr" -Exit "1"
+    Check ($tr -match 'Fix/Tr pytest-all -> finished in \d+ s, 1 nodes red\r?\n') ("T-0538: a pytest-all with red nodes logs 'finished in N s, K nodes red' (" + (@($tr -split "`n" | Where-Object { $_ -like "*pytest-all*" }) -join " | ") + ")")
+    Check ($tr -notlike "*Fix/Tr pytest-all -> green*") "T-0538: and does not say green when a node is red"
+
     # ONLY PYTEST'S SUMMARY NAMES A FAILED TEST (2026-11-05: the night's report listed a captured log line,
     # "ERROR    root:web_reader_dialog.py:2953 ...", as a newly red test). A fake python replays that shape.
     $replay = Join-Path $work "replay"
