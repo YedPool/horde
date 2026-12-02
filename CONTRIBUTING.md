@@ -144,6 +144,7 @@ host, transport or agent harness, in that adapter's own `hosts/<name>/test/`,
 the suite's top level, and end with `Complete-HordeSuite`. It makes a check's condition be exactly
 true or false, and it fails the suite when a check's own expression raises an error - which otherwise
 makes the check vanish while the suite exits 0.
+A suite that supports Windows PowerShell 5.1 only skips itself under PowerShell 7 with exit 3 and one line naming why (`NOTHING RUN: files are shared under Windows PowerShell 5.1 only`, in `test/test-files-store.ps1`), and never fails there.
 
 **The gate runs every suite in those four places**, one at a time, from a fresh CRLF checkout:
 
