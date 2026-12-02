@@ -15,7 +15,7 @@ core/EngineResolve.ps1 | 1 | not yet moved to ConvertFrom-HordeJson; listed when
 core/Heartbeat.ps1 | 1 | not yet moved to ConvertFrom-HordeJson; listed when the seam landed (PR 279)
 core/Identity.ps1 | 1 | not yet moved to ConvertFrom-HordeJson; listed when the seam landed (PR 279)
 core/NodeDeliverTo.ps1 | 1 | not yet moved to ConvertFrom-HordeJson; listed when the seam landed (PR 279)
-core/NodePolicy.ps1 | 2 | not yet moved to ConvertFrom-HordeJson; listed when the seam landed (PR 279)
+core/NodePolicy.ps1 | 1 | the session-stores reader, strings only, not yet moved to ConvertFrom-HordeJson; the policy reader moved in T-0543 (listed when the seam landed, PR 279)
 core/Ownership.ps1 | 2 | not yet moved to ConvertFrom-HordeJson; listed when the seam landed (PR 279)
 core/PaneSessions.ps1 | 1 | not yet moved to ConvertFrom-HordeJson; listed when the seam landed (PR 279)
 core/PermissionLevels.ps1 | 1 | not yet moved to ConvertFrom-HordeJson; listed when the seam landed (PR 279)

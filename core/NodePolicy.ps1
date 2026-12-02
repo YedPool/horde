@@ -100,7 +100,10 @@ function Read-HordeNodePolicyText {
     if ($Text -cmatch '[^\x00-\x7F]') { return (New-HordeUnknown -Reason "the node policy holds a character that is not ASCII (CONTRIBUTING 13)") }
     foreach ($d in @(Find-HordeJsonDuplicateKey -Text $Text)) { if ($null -ne $d) { [void]$problems.Add("" + $d) } }
     $doc = $null
-    try { $doc = $Text | ConvertFrom-Json } catch { return (New-HordeUnknown -Reason "the node policy is not JSON") }
+    # ConvertFrom-HordeJson, not raw ConvertFrom-Json: 7 reads 99999999999999999999 as a BigInteger, which the
+    # schema refused first as "integer"; 5.1 gives a Decimal and the cap rule below speaks. The repo's reader
+    # gives the same types in both shells (core/JsonText.ps1; T-0543).
+    try { $doc = ConvertFrom-HordeJson -Text $Text } catch { return (New-HordeUnknown -Reason "the node policy is not JSON") }
     if ($null -eq $doc) { return (New-HordeUnknown -Reason "the node policy is empty") }
     foreach ($b in @(Test-HordeSchema -Value $doc -Schema (Get-HordeSchema -Name "node-policy.v1"))) { [void]$problems.Add("" + $b) }
     if ($problems.Count -gt 0) { return (New-HordeUnknown -Reason ("the node policy is malformed: " + ($problems -join "; "))) }
