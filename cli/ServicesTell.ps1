@@ -205,11 +205,18 @@ function Send-HordeServiceNotices {
         foreach ($l in @($awaited.lines)) { [void]$lines.Add($l) }
         if (-not $awaited.ok) { $problem = "the notice cannot be awaited (" + $awaited.reason + "); nothing is posted until it can be"; break }
         $posted = Send-HordeMessengerMessage -Messenger $messenger -Message $message
-        if ($posted.state -ceq "known" -and $script:HordeServiceTellStages -ccontains "$($posted.value.stage)") {
+        $postedStage = ""
+        $postedReason = ""
+        if ($posted.state -ceq "known") {
+            # Read through the port's helper: an answer's reason is left out when empty, and a member that is not there is an error under strict mode (T-0468).
+            $postedStage = "$((Get-HordeMessengerMember $posted.value 'stage').value)"
+            $postedReason = "$((Get-HordeMessengerMember $posted.value 'reason').value)"
+        }
+        if ($posted.state -ceq "known" -and $script:HordeServiceTellStages -ccontains $postedStage) {
             # ALREADY POSTED, AND THIS PASS WROTE A BRAND-NEW MARK: the messenger answered with the first copy's stage and woke nobody, so
             # that stage says nothing of THIS post. It is never counted as fresh: the mark is taken off (or the next look would log a TAKEN
             # for a notice never sent again), and the line says so plainly. The notice is not posted again (told), whatever the first copy became.
-            if ("$($posted.value.reason)" -clike "already-posted*" -and -not $wasListed) {
+            if ($postedReason -clike "already-posted*" -and -not $wasListed) {
                 $null = Remove-HordeDecisionNoticeTaken -Kind $script:HordeServiceTellTakenKind -HordeHome $HordeHome -NoticeId $message.messageId
                 [void]$lines.Add("services: the notice " + $message.messageId + " was NOT sent again: the messenger already held a copy of it from an earlier post and woke nobody, so it is not counted as delivered")
             }
@@ -219,7 +226,7 @@ function Send-HordeServiceNotices {
         # A REFUSED POST LEAVES NO MARK (the notice is in no mailbox, so a mark would alarm "not taken" for something never sent). ONLY A
         # KNOWN REFUSAL removes it: an UNKNOWN result may have landed, and a notice that landed must stay watched.
         if ($posted.state -ceq "known") {
-            $problem = "messenger " + $messenger.name + " answered " + $posted.value.stage
+            $problem = "messenger " + $messenger.name + " answered " + $postedStage
             $removed = Remove-HordeDecisionNoticeTaken -Kind $script:HordeServiceTellTakenKind -HordeHome $HordeHome -NoticeId $message.messageId
             if (-not $removed.ok) { $problem = $problem + "; its awaiting mark could not be removed (" + $removed.reason + ")" }
         }
