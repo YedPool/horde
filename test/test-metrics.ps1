@@ -221,7 +221,17 @@ $ob = $null
 for ($i = 1; $i -lt $oracle.Count; $i++) { $g = ($oracle[$i].ts - $oracle[$i - 1].ts).TotalSeconds; if ($null -eq $ob -or $g -gt $ob.seconds) { $ob = [pscustomobject]@{ seconds = [decimal]$g; kind = $oracle[$i - 1].kind; line = $oracle[$i - 1].line } } }
 $wtie = Get-HordeWorkerSummary -Records $tiedRecs -PriceTable $noTable
 Check ($ob.seconds -eq 5400) "CONTROL: the planted 90-minute silence is the longest"
-Check ($ob.kind -eq "call") ("CONTROL: on these records M1's unstable sort puts the call after its tool call, the opposite of file order (" + $ob.kind + "), so a summary that kept file order, as a stable sort would, would differ")
+if ($PSEdition -ceq "Desktop") {
+    Check ($ob.kind -eq "call") ("CONTROL: on these records M1's unstable sort puts the call after its tool call, the opposite of file order (" + $ob.kind + "), so a summary that kept file order, as a stable sort would, would differ")
+} else {
+    # PowerShell 7 sorts stably, so the 5.1 quirk is absent here: the oracle keeps file order (the tool call last).
+    # The control that still holds is that the check can fail: build the opposite tie order directly and show it names another kind.
+    Check ($ob.kind -eq "toolCall") ("CONTROL: a stable sort keeps file order, so the kind before the silence is the tool call (" + $ob.kind + ")")
+    $swapped = @($tiedRecs | Sort-Object -Property @{ Expression = { $_.ts } }, @{ Expression = { if ($_.kind -eq "call") { 1 } else { 0 } } })
+    $sk = $null
+    for ($i = 1; $i -lt $swapped.Count; $i++) { if (($swapped[$i].ts - $swapped[$i - 1].ts).TotalSeconds -eq 5400) { $sk = $swapped[$i - 1].kind } }
+    Check ($sk -eq "call" -and $sk -ne $ob.kind) "CONTROL: the tied records put in the opposite order name another kind (call), so the product check below can fail"
+}
 Check ($wtie.longestGap.value.afterKind -eq $ob.kind -and $wtie.longestGap.value.afterLine -eq $ob.line) ("the kind before the longest silence is the one M1's sort put there (" + $wtie.longestGap.value.afterKind + ")")
 
 $script:line = 0
