@@ -30,7 +30,7 @@
            Replace = '$script:HordeServiceTellStages = @("accepted", "handed-over", "seen", "held")' }
         # An already-posted answer for a brand-new mark is counted as fresh (a false TAKEN follows).
         @{ Name = "services-tell-already-posted-counted-fresh"
-           Find = 'if ("$($posted.value.reason)" -clike "already-posted*" -and -not $wasListed) {'
+           Find = 'if ($postedReason -clike "already-posted*" -and -not $wasListed) {'
            Replace = 'if ($false) {' }
         @{ Name = "services-tell-already-posted-keeps-mark"
            Find = '$null = Remove-HordeDecisionNoticeTaken -Kind $script:HordeServiceTellTakenKind -HordeHome $HordeHome -NoticeId $message.messageId'
