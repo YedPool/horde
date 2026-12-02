@@ -72,15 +72,62 @@ public static class HordePaneTool {
 
 $script:HordePaneToolPath = ""
 
-function Get-HordePaneTool {
-    # The tool's path, compiling it into a fresh folder under TEMP on first use in this process.
-    if ($script:HordePaneToolPath -ne "" -and (Test-Path -LiteralPath $script:HordePaneToolPath)) { return $script:HordePaneToolPath }
-    $dir = Join-Path $env:TEMP ("horde-panetool-" + [guid]::NewGuid().ToString("N"))
-    New-Item -ItemType Directory -Path $dir | Out-Null
-    $exe = Join-Path $dir "horde-panetool.exe"
-    Add-Type -TypeDefinition $script:HordePaneToolSource -OutputAssembly $exe -OutputType ConsoleApplication
-    $script:HordePaneToolPath = $exe
+function New-HordePaneToolBuild {
+    # Compile the tool once into -Dir and return its path. Throws, naming why, when it cannot be built.
+    param([Parameter(Mandatory = $true)][string]$Dir)
+    $exe = Join-Path $Dir "horde-panetool.exe"
+    if (("" + $PSVersionTable.PSEdition) -ceq "Core") {
+        # Add-Type has no -OutputAssembly or ConsoleApplication on .NET Core (T-0540: under PowerShell 7 no exe was
+        # built, $tool was empty, and test-act and test-window were red from 2026-10-27). The exe is a plain .NET
+        # Framework console program that runs the same under any shell, so build it with the compiler Windows
+        # ships in the Framework folder: no new dependency, and the same C# source as the 5.1 path.
+        $csc = Join-Path $env:SystemRoot "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+        if (-not (Test-Path -LiteralPath $csc)) { throw "PaneTool: cannot build the stand-in program under PowerShell 7: $csc is missing" }
+        $src = Join-Path $Dir "horde-panetool.cs"
+        [System.IO.File]::WriteAllText($src, $script:HordePaneToolSource, (New-Object System.Text.UTF8Encoding($false)))
+        $built = @(& $csc /nologo /target:exe /reference:System.dll ("/out:" + $exe) $src)
+        if ($LASTEXITCODE -ne 0) { throw ("PaneTool: csc.exe failed (exit " + $LASTEXITCODE + "): " + ($built -join " | ")) }
+    }
+    else {
+        Add-Type -TypeDefinition $script:HordePaneToolSource -OutputAssembly $exe -OutputType ConsoleApplication
+    }
+    # Never hand back a missing path: a test that runs "" fails far from the cause.
+    if (-not (Test-Path -LiteralPath $exe)) { throw "PaneTool: the stand-in program was not built at $exe" }
     return $exe
+}
+
+function Test-HordePaneToolStarts {
+    # $true when Windows lets this exe start. Smart App Control on the dev box blocks some freshly compiled,
+    # unsigned exes outright and lets others through, build by build (measured 2026-12-02 with 12 starts
+    # of each build: 2 of 4 builds blocked under PowerShell 7, 1 of 6 under 5.1; a blocked build stays blocked
+    # for every start, so waiting does not help and only another build does).
+    param([Parameter(Mandatory = $true)][string]$Exe)
+    try {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $Exe; $psi.Arguments = "say QQ=="; $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $p = [System.Diagnostics.Process]::Start($psi)
+        [void]$p.StandardOutput.ReadToEnd(); [void]$p.WaitForExit(15000)
+        $ok = ($p.HasExited -and $p.ExitCode -eq 0)
+        $p.Dispose()
+        return $ok
+    } catch { return $false }
+}
+
+function Get-HordePaneTool {
+    # The tool's path, compiling it into a fresh folder under TEMP on first use in this process. A build that
+    # Windows refuses to start is thrown away and built again; after 6 refusals this fails loudly, never
+    # returning an empty or unstartable path.
+    if ($script:HordePaneToolPath -ne "" -and (Test-Path -LiteralPath $script:HordePaneToolPath)) { return $script:HordePaneToolPath }
+    $tries = 6
+    for ($n = 1; $n -le $tries; $n++) {
+        $dir = Join-Path $env:TEMP ("horde-panetool-" + [guid]::NewGuid().ToString("N"))
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        $exe = New-HordePaneToolBuild -Dir $dir
+        if (Test-HordePaneToolStarts -Exe $exe) { $script:HordePaneToolPath = $exe; return $exe }
+        Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    throw ("PaneTool: the stand-in program was built " + $tries + " times and Windows would not start any of them (Smart App Control or another application control policy)")
 }
 
 function Remove-HordePaneTool {
