@@ -30,7 +30,7 @@
            Replace = '$script:HordeServiceTellStages = @("accepted", "handed-over", "seen", "held")' }
         # An already-posted answer for a brand-new mark is counted as fresh (a false TAKEN follows).
         @{ Name = "services-tell-already-posted-counted-fresh"
-           Find = 'if ("$($posted.value.reason)" -clike "already-posted*" -and -not $wasListed) {'
+           Find = 'if ($postedReason -clike "already-posted*" -and -not $wasListed) {'
            Replace = 'if ($false) {' }
         @{ Name = "services-tell-already-posted-keeps-mark"
            Find = '$null = Remove-HordeDecisionNoticeTaken -Kind $script:HordeServiceTellTakenKind -HordeHome $HordeHome -NoticeId $message.messageId'
@@ -86,5 +86,9 @@
         @{ Name = "services-tell-always-awaiting"
            Find = 'if (-not [System.IO.File]::Exists($path)) { return $false }'
            Replace = 'if (-not [System.IO.File]::Exists($path)) { return $true }' }
+        # T-0468: the already-posted test reads the answer's optional reason directly: under strict mode an answer without one throws.
+        @{ Name = "services-tell-reads-reason-directly"
+           Find = '$postedReason = "$((Get-HordeMessengerMember $posted.value ''reason'').value)"'
+           Replace = '$postedReason = "$($posted.value.reason)"' }
     )
 }
