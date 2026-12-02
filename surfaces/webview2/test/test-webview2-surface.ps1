@@ -13,6 +13,10 @@
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $root = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $here))
 . (Join-Path $root "test\lib\Suite.ps1")
+# 5.1 ONLY (T-0544): the window surface refuses every other runtime (Get-HordeWebView2RuntimeRefusal), and under
+# PowerShell 7 this suite's own checks could only compile-fail (CS0012, measured 2026-12-02). A skip, exit 3,
+# never a green; surfaces/webview2/test/test-webview2-refusal.ps1 holds the refusal itself in both shells.
+if (("" + $PSVersionTable.PSEdition) -cne "Desktop") { Complete-HordeSuite -Success "NOTHING RUN: the window surface runs under Windows PowerShell 5.1 only; test-webview2-refusal.ps1 checks the refusal under this shell" -PassCode 3 }
 trap { Register-HordeSuiteError $_; continue }
 . (Join-Path $root "surfaces\Port.ps1")
 . (Join-Path $root "surfaces\webview2\Surface.ps1")
