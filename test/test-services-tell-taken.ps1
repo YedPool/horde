@@ -40,16 +40,29 @@ $script:postSays = "accepted"
 # Ids the messenger already holds: a repost of one answers already-posted with the first copy's stage and wakes nobody, as wezfleet
 # does (lib/MailPost.ps1).
 $script:held = @{}
+# The SHAPE of the answer's value: "object" (the default, with a reason member), "dict" (a dictionary) or "noreason" (an object with no
+# reason member at all). A messenger's answer may be any of them (T-0468; memory: horde-messenger-answer-may-be-a-dictionary).
+$script:shape = "object"
+$mkValue = {
+    param($Mid, $Stage, $Reason)
+    if ($script:shape -ceq "dict") {
+        $d = [ordered]@{ messageId = $Mid; stage = $Stage; at = [datetime]::UtcNow }
+        if ($Reason -cne "") { $d["reason"] = $Reason }
+        return $d
+    }
+    if ($script:shape -ceq "noreason") { return [pscustomobject]@{ messageId = $Mid; stage = $Stage; at = [datetime]::UtcNow } }
+    return [pscustomobject]@{ messageId = $Mid; stage = $Stage; at = [datetime]::UtcNow; reason = $Reason }
+}
 $stubPost = {
     param($Message)
     [void]$script:posts.Add($Message)
     $mid = "$($Message.messageId)"
     if ($script:held.ContainsKey($mid) -and $script:postSays -ceq "accepted") {
-        return (New-HordeKnown -Value ([pscustomobject]@{ messageId = $mid; stage = "handed-over"; at = [datetime]::UtcNow; reason = "already-posted: already posted; nothing written and nobody woken again" }) -ObservedAt ([datetime]::UtcNow))
+        return (New-HordeKnown -Value (& $mkValue $mid "handed-over" "already-posted: already posted; nothing written and nobody woken again") -ObservedAt ([datetime]::UtcNow))
     }
     if ($script:postSays -ceq "accepted") { $script:held[$mid] = $true }
     if ($script:postSays -ceq "unknown") { return (New-HordeUnknown -Reason "the stand-in could not tell") }
-    return (New-HordeKnown -Value ([pscustomobject]@{ messageId = $mid; stage = $script:postSays; at = [datetime]::UtcNow; reason = $(if ($script:postSays -ceq "held") { "the stand-in refused it" } else { "" }) }) -ObservedAt ([datetime]::UtcNow))
+    return (New-HordeKnown -Value (& $mkValue $mid $script:postSays $(if ($script:postSays -ceq "held") { "the stand-in refused it" } else { "" })) -ObservedAt ([datetime]::UtcNow))
 }
 # WHAT THE WARCHIEF'S OWN SIDE SAYS OF A POST, BY THE MESSENGER'S ID: nothing is "taken" until a test sets the stage, as the session's own
 # hook does. A notice not named keeps no status (absent).
@@ -186,6 +199,34 @@ $idD = New-Id
 $null = Send-One $H13 $idD 0
 $s = Send-One $H13 $idD 30
 Check (@($s.told) -ccontains $idD -and @(Marks-Of $H13 $idD).Count -eq 1 -and ($s.lines -join " ") -notlike "*NOT sent again*") "CONTROL: a repost of a notice already on the list (a restart) keeps its mark and is counted"
+
+Write-Host ""
+Write-Host "--- T-0468: a messenger's answer is read through its helper, so a missing member is never an error ---" -ForegroundColor Cyan
+foreach ($shape in @("dict", "noreason")) {
+    $script:shape = $shape
+    Set-StrictMode -Version Latest
+    $H15 = New-Home
+    $idE = New-Id
+    $threw = ""
+    $s = $null
+    try { $s = Send-One $H15 $idE 0 } catch { $threw = $_.Exception.Message }
+    Set-StrictMode -Off
+    Check ($threw -ceq "" -and $null -ne $s -and @($s.told) -ccontains $idE -and (Posts-Of $idE) -eq 1 -and @(Marks-Of $H15 $idE).Count -eq 1 -and ($s.lines -join " ") -notlike "*NOT sent again*") ("a " + $shape + " answer with no reason, under strict mode: no throw, the notice is posted, marked and told (" + $threw + ")")
+    # Already-posted is recognised only by a reason that says so, so only a shape that carries one can be it (the object shape's own
+    # case is the one above this section).
+    if ($shape -ceq "dict") {
+        $H16 = New-Home
+        $idF = New-Id
+        $script:held[$idF] = $true
+        Set-StrictMode -Version Latest
+        $threw = ""
+        $s = $null
+        try { $s = Send-One $H16 $idF 0 } catch { $threw = $_.Exception.Message }
+        Set-StrictMode -Off
+        Check ($threw -ceq "" -and $null -ne $s -and ($s.lines -join " ").Contains("was NOT sent again") -and @(Marks-Of $H16 $idF).Count -eq 0 -and @($s.told) -ccontains $idF) ("a " + $shape + " already-posted answer under strict mode: no throw, said plainly, no mark (" + $threw + ")")
+    }
+}
+$script:shape = "object"
 
 Write-Host ""
 Write-Host "--- the alarm limit is the setting's ---" -ForegroundColor Cyan

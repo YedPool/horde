@@ -533,6 +533,9 @@ function Invoke-NightlyUnitQueue {
         if ($u -ceq "pytest-all") {
             $nf = Join-Path $RunDir ($tag + "-nodes.txt")
             if (Test-Path -LiteralPath $nf) { Remove-Item -LiteralPath $nf -Force }
+            # T-0538: pytest-all logs its own verdict line like every other unit (T-0519: nightly.log said nothing when it
+            # finished, so a reader could not see that it passed or how long it took). Gate wait included, like the others.
+            $pclock = [System.Diagnostics.Stopwatch]::StartNew()
             $r = Invoke-NightlySlot -Kind "pytest" -Script "pytest-wrap.ps1" -Worktree $WrapDir -ScriptArgs @("-Tree", $Ctx.tree, "-Mode", "all", "-NodesFile", $nf) -Tag ($tag + "-pytest-all") -Seconds $LongRunSeconds
             if ((Test-HordeNightlySlotLost $r) -and -not $Retries -and -not $Ctx.requeued.ContainsKey($u)) { $Ctx.requeued[$u] = $true; $Ctx.later.Add($u); if (Test-HordeNightlyMemoryGiveUp -Gate $r.gate) { $Ctx.memoryLater[$u] = (Get-NightlyFloor $Ctx.kind) }; Write-NightlyNetLine ($Ctx.repo + " " + $u + " gave up waiting for the slot (exit " + $r.code + "): back on the end of the night's queue"); continue }
             $Ctx.pytestDecided = $true
@@ -543,6 +546,8 @@ function Invoke-NightlyUnitQueue {
             $finished = (-not $r.timedOut) -and (Test-Path -LiteralPath $nf) -and (($r.code -eq 0) -or ($r.code -eq 1 -and $nodes.Count -gt 0))
             if (-not $finished) { Write-NightlyNetLine ($Ctx.repo + " pytest-all did not finish as pytest does (exit " + $r.code + ", timed out " + $r.timedOut + ")"); $Ctx.incomplete = "the pytest run did not complete"; $Ctx.unrun++; continue }
             foreach ($n in $nodes) { $Ctx.verdicts["pytest-node|" + $n] = "red" }
+            # The run-level verdict stays green; red nodes are counted by their own verdicts. Only the log says how many.
+            Write-NightlyNetLine ($Ctx.repo + " pytest-all -> " + $(if ($nodes.Count -eq 0) { "green" } else { "finished" }) + " in " + [int]$pclock.Elapsed.TotalSeconds + " s" + $(if ($nodes.Count -gt 0) { ", " + $nodes.Count + " nodes red" } else { "" }))
             $Ctx.verdicts["pytest-all"] = "green"
             continue
         }
