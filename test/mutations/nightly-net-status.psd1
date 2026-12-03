@@ -93,7 +93,9 @@
            Replace = 'foreach ($n in @("stillRed", "hung")) {' }
         @{ Name = 'row-empty-guards-state-ok'
            Find = '-or ("" + $Row.guards.state).Trim() -eq "")'
-           Replace = ')' }
+           Replace = ')'
+           Expect = 'survives'
+           Reason = 'an empty guards state is also not green, not RED and not a no-guard text, so the guardsBad term already makes it an error; this check only names it malformed' }
         @{ Name = 'row-count-not-a-number-ok'
            Find = 'foreach ($n in @("unrunCount", "suiteCount")) { if (-not [int]::TryParse(("" + $Row.$n), [ref]$i)) { return $n } }'
            Replace = '' }
@@ -141,7 +143,9 @@
            Replace = '' }
         @{ Name = 'accept-unit-not-checked'
            Find = 'if ("" + $Unit -eq "" -or $Unit.Length -gt 300 -or $Unit -notmatch ''^[\x20-\x7E]+$'') {'
-           Replace = 'if ($false) {' }
+           Replace = 'if ($false) {'
+           Expect = 'survives'
+           Reason = 'a unit that is empty, too long or not plain text can never be a key of the saved verdicts, so the not-in-verdicts check refuses it anyway' }
         @{ Name = 'accept-task-not-checked'
            Find = 'if ("" + $Task -notmatch ''^T-\d{4,5}$'') {'
            Replace = 'if ($false) {' }
@@ -159,7 +163,9 @@
            Replace = 'if ($false) {' }
         @{ Name = 'accept-unit-not-in-verdicts-not-checked'
            Find = 'if (-not $State.units.ContainsKey($Unit)) {'
-           Replace = 'if ($false) {' }
+           Replace = 'if ($false) {'
+           Expect = 'survives'
+           Reason = 'a unit that is not in the saved verdicts reads as an empty verdict, which the not-red check refuses with its own wording' }
         @{ Name = 'accept-not-red-not-checked'
            Find = 'if (("" + $State.units[$Unit]) -cne "red") {'
            Replace = 'if ($false) {' }

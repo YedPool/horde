@@ -53,6 +53,12 @@ Check ($s.state -ceq "failure" -and $s.description -like "*1 unaccepted*") ("a s
 Check ((Get-HordeNightlyCommitStatus -Row (StRow -Still @("a") -Accepted @("zzz")) -ReportName $stRep).state -ceq "failure") "an accepted unit that is not red tonight accepts nothing else"
 Check ((Get-HordeNightlyCommitStatus -Row (StRow -Newly @("a") -Accepted @("a")) -ReportName $stRep).state -ceq "failure") "a newly red unit is a failure even when its name is in the accepted set"
 
+function Try-Status {
+    # The status, or a row that says it threw: a throw in the decision must read as a failed check.
+    param($Row, [string]$Name, [int]$Floor = 0)
+    try { return (Get-HordeNightlyCommitStatus -Row $Row -ReportName $Name -CoverageFloorPercent $Floor) }
+    catch { return [pscustomobject]@{ state = "threw"; description = ("" + $_.Exception.Message) } }
+}
 function SimNight {
     # One night as the tool runs it: compare, acceptance, the row, the status, the state to save. -Units are tonight's verdicts.
     param($State, [hashtable]$Verdicts, [string]$Date = "2026-12-02")
@@ -109,15 +115,15 @@ foreach ($miss in @("compare", "compare.newlyRed", "compare.stillRed", "compare.
     if ($miss -like "compare.*") { $r.compare.PSObject.Properties.Remove($miss.Substring(8)) }
     elseif ($miss -like "guards.*") { $r.guards.PSObject.Properties.Remove($miss.Substring(7)) }
     else { $r.PSObject.Properties.Remove($miss) }
-    $s = Get-HordeNightlyCommitStatus -Row $r -ReportName $stRep
+    $s = Try-Status -Row $r -Name $stRep
     Check ($s.state -ceq "error" -and $s.description -like "*malformed*") ("a row with no " + $miss + " is an error (" + $s.state + ", " + $s.description + ")")
 }
-Check ((Get-HordeNightlyCommitStatus -Row (StRow -Guards "") -ReportName $stRep).state -ceq "error") "an empty guards state is bad: error"
-Check ((Get-HordeNightlyCommitStatus -Row $null -ReportName $stRep).state -ceq "error") "no row at all: error"
+Check ((Try-Status -Row (StRow -Guards "") -Name $stRep).state -ceq "error") "an empty guards state is bad: error"
+Check ((Try-Status -Row $null -Name $stRep).state -ceq "error") "no row at all: error"
 $r = StRow; $r.unrunCount = "many"
-Check ((Get-HordeNightlyCommitStatus -Row $r -ReportName $stRep).state -ceq "error") "an unrun count that is not a number: error"
+Check ((Try-Status -Row $r -Name $stRep).state -ceq "error") "an unrun count that is not a number: error"
 $r = StRow -Newly @("u"); $r.PSObject.Properties.Remove("guards")
-Check ((Get-HordeNightlyCommitStatus -Row $r -ReportName $stRep).state -ceq "failure") "a malformed row that also has a newly red unit is still a failure: the red is the news"
+Check ((Try-Status -Row $r -Name $stRep).state -ceq "failure") "a malformed row that also has a newly red unit is still a failure: the red is the news"
 
 # 4. Guards: nothing owed with merges in the range is an anomaly, and a sha the guards ran on must be the tip.
 $s = Get-HordeNightlyCommitStatus -Row (StRow -Guards "nothing owed" -Merges 3) -ReportName $stRep
@@ -146,6 +152,27 @@ $g = Get-HordeNightlyGuardsOutputState -Code 0 -Output "guards-wrap: ran-on 0123
 Check ($g.sha -ceq "0123456789abcdef") "a ran-on line names the sha"
 $g = Get-HordeNightlyGuardsOutputState -Code 1 -Output "guards-wrap: nothing owed"
 Check ($g.state -ceq "RED") "an exit of 1 is red whatever the text says"
+
+# The stored set is kept when the caller does not hand one in; the guards state line is the LAST wrapper line; nothing owed is no guard failure.
+$stK = @{ lastTip = "a"; units = @{ "k" = "red" }; pending = @(); acceptedReds = @{ "k" = $st0.acceptedReds["k"] } }
+$nk = Update-HordeNightlyState -State $stK -Verdicts @{ "k" = "red" } -Kind "horde" -Tip "t" -Complete $true -Told $true -Date "2026-12-02"
+Check ($nk.acceptedReds.ContainsKey("k")) "a caller that passes no set keeps the state's own: nothing is dropped by omission"
+$g = Get-HordeNightlyGuardsOutputState -Code 0 -Output "guards-wrap: nothing owed`nsome line the wrapper printed later"
+Check ($g.state -ceq "nothing owed") "the wrapper's own state line is found whatever follows it"
+$covRow = StRow -Guards "nothing owed"
+Check (@(Get-HordeNightlyCoverageFindings -Repos @($covRow) -FloorPercent 90).Count -eq 0) "the coverage floor does not read nothing owed as guards that did not run"
+$hl = Get-HordeNightlyHeadlineStatus -Repos @((StRow -Guards "nothing owed" -Merges 2)) -CoverageFloorPercent 0
+Check ($hl -like "INCOMPLETE*guards could not run or did not run*") ("the report headline calls nothing owed with merges in the range incomplete (" + $hl + ")")
+$hl = Get-HordeNightlyHeadlineStatus -Repos @((StRow -Guards "nothing owed" -Merges 0)) -CoverageFloorPercent 0
+Check ($hl -like "COMPLETE*") ("and nothing owed with no merge in the range complete (" + $hl + ")")
+$st1 = @{ lastTip = "a"; units = @{ "a|ps51" = "red"; "g|ps51" = "green" }; pending = @(); acceptedReds = @{ "s|ps51" = [pscustomobject]@{ by = "seed"; at = "2026-12-01"; task = ""; reason = "first night baseline" } } }
+$okAt = "2026-12-03T14:05:00Z"
+$ar = Add-HordeNightlyAcceptedRed -State $st1 -Unit "a|ps51" -Task "T-0562" -By "U" -Reason "known" -At $okAt
+Check ($ar.ok -and $ar.state.acceptedReds["a|ps51"].task -ceq "T-0562" -and $ar.state.acceptedReds.ContainsKey("s|ps51") -and -not $st1.acceptedReds.ContainsKey("a|ps51")) "the accept function adds a copy with the record and leaves the state it was given alone"
+Check (-not (Add-HordeNightlyAcceptedRed -State $st1 -Unit "a|ps51" -Task "T-0562" -By "U" -Reason "known" -At "yesterday").ok) "a time that is not UTC ISO is refused"
+Check (-not (Add-HordeNightlyAcceptedRed -State $st1 -Unit "a|ps51" -Task "T-1" -By "U" -Reason "known" -At $okAt).ok) "a task that is not T-NNNN is refused"
+Check (-not (Add-HordeNightlyAcceptedRed -State $st1 -Unit "a|ps51" -Task "T-0562" -By "U" -Reason "" -At $okAt).ok) "an empty reason is refused"
+Check (-not (Add-HordeNightlyAcceptedRed -State $st1 -Unit "g|ps51" -Task "T-0562" -By "U" -Reason "known" -At $okAt).ok) "a green unit is refused"
 
 # 6. A unit that skipped itself tonight but was red last night: its red is unverified, so error. Self-skips are counted.
 $cs = Compare-HordeNightlyVerdicts -Now @{ "a" = "skip"; "b" = "skip"; "c" = "green" } -Last @{ "a" = "red"; "b" = "green"; "c" = "green" }
@@ -281,7 +308,7 @@ try {
     $script:StSeen2 = @()
     $resNone = @(Send-HordeNightlyStatusPlan -Plan $planNone -Sender $okSender2)
     Check ($script:StSeen2.Count -eq 0 -and $resNone[0] -like "*no status token*") "and sending it posts nothing"
-    $rptB = New-HordeNightlyReport -Date "2026-12-02" -Repos @((StRow -Still @("a", "b") -Accepted @("a")))
+    $rptB = "THREW"; try { $rptB = New-HordeNightlyReport -Date "2026-12-02" -Repos @((StRow -Still @("a", "b") -Accepted @("a"))) } catch { $rptB = "THREW " + $_.Exception.Message }
     Check ($rptB -like "*accepted red: a*" -and $rptB -notlike "*accepted red: b*") "the report lists only the still-red units that are accepted"
     $rpt2 = New-HordeNightlyReport -Date "2026-12-02" -Repos @((StRow -Still @("a") -Accepted @("a"))) -StatusLines @("postmerge-net Own/Rep 01234567: success decided, posting next")
     Check ($rpt2 -like "*accepted red*a*T-0001*C*") ("the report lists each accepted red that is still red with its owning task (" + (@($rpt2 -split "`n" | Where-Object { $_ -like "*accepted red*" }) -join " | ") + ")")
