@@ -84,7 +84,12 @@ $joined = ($lines -join "`n")
 # CONTROL: the trap is real in THIS PowerShell. If wrapping the pipeline did not collapse the list
 # here, the assertion after it would be testing nothing.
 $collapsed = @($joined | ConvertFrom-Json)
-Check ($collapsed.Count -eq 1) "CONTROL: wrapping the pipeline in @() really does collapse three panes into one here"
+if ($PSEdition -ceq "Desktop") {
+    Check ($collapsed.Count -eq 1) "CONTROL: wrapping the pipeline in @() really does collapse three panes into one here"
+} else {
+    # PowerShell 7 unrolls the parsed array, so the 5.1 collapse is absent here.
+    Check ($collapsed.Count -eq 3) "CONTROL: PowerShell 7 does not collapse the parsed list (3 panes); the trap the next check guards exists under Windows PowerShell 5.1"
+}
 $panes = ConvertFrom-HordeWeztermJson -Raw $lines
 Check (@($panes).Count -eq 3) "assign first, then wrap: three panes stay three"
 Check ($null -eq (ConvertFrom-HordeWeztermJson -Raw $null)) "no output parses to nothing rather than to an empty list"
