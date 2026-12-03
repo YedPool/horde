@@ -424,6 +424,8 @@ $script:waits = New-Object System.Collections.ArrayList
 $script:closes = 0
 $script:sliceAnswers = New-Object System.Collections.Queue
 $script:sliceSleeps = $false
+$script:sliceEarlyMs = 0
+$script:sliceBefore = New-Object System.Collections.ArrayList
 $script:HordeRelays.Remove("fixture-good")
 $null = Register-HordeRelay -Folder (Join-Path $fx "fixture-good") -Connect { param($o) New-HordeKnown -Value @{ fixture = $true } } -Put {} -Get {} -Ack {} `
     -Watch { param($s, $m, $since, $max, $ms) $script:calls++; New-HordeKnown -Value ([pscustomobject]@{ items = @() }) } `
@@ -431,7 +433,11 @@ $null = Register-HordeRelay -Folder (Join-Path $fx "fixture-good") -Connect { pa
     -WatchWait {
         param($s, $h, $ms)
         [void]$script:waits.Add([pscustomobject]@{ handle = $h; ms = $ms })
-        if ($script:sliceSleeps) { Start-Sleep -Milliseconds $ms }
+        if ($script:sliceSleeps) {
+            $sleepMs = $ms
+            if ($script:sliceEarlyMs -gt 0 -and $ms -ge 100) { $sleepMs = $ms - $script:sliceEarlyMs }
+            Start-Sleep -Milliseconds $sleepMs
+        }
         if ($script:sliceAnswers.Count -gt 0) { $next = $script:sliceAnswers.Dequeue(); if ($next -is [scriptblock]) { return (& $next) }; return $next }
         New-HordeKnown -Value ([pscustomobject]@{ ended = $false; items = @() })
     } `
@@ -488,16 +494,37 @@ foreach ($case in @(
 }
 # THE WATCH'S TIME IS THE PORT'S TO KEEP: a relay that never says ended is ended when the time is up, no
 # slice is longer than what is left, and the last ask does not wait.
-$script:waits.Clear()
-$script:sliceSleeps = $true
-$o = Open-HordeRelayWatch -Connection $sliced -Mailbox $mb -Since 7 -TimeoutMs 300
-$rounds = 0
-do { $rounds++; $a = Wait-HordeRelayWatch -Watch $o.value -WaitMs 200 } while ($a.state -ceq "known" -and -not $a.value.ended -and $rounds -lt 50)
-Close-HordeRelayWatch -Watch $o.value
-$script:sliceSleeps = $false
-$asked = @($script:waits | ForEach-Object { $_.ms })
+function Invoke-SliceRun300 {
+    # One watch of 300 ms on a relay that never says it ended, waited on in slices of 200, to its end. The
+    # watch's own clock is read just BEFORE each wait, so it is never later than the port's own reading.
+    param($Early)
+    $script:waits.Clear()
+    $script:sliceBefore.Clear()
+    $script:sliceEarlyMs = $Early
+    $script:sliceSleeps = $true
+    $w = Open-HordeRelayWatch -Connection $sliced -Mailbox $mb -Since 7 -TimeoutMs 300
+    $n = 0
+    do { $n++; [void]$script:sliceBefore.Add($w.value.clock.ElapsedMilliseconds); $r = Wait-HordeRelayWatch -Watch $w.value -WaitMs 200 } while ($r.state -ceq "known" -and -not $r.value.ended -and $n -lt 50)
+    Close-HordeRelayWatch -Watch $w.value
+    $script:sliceSleeps = $false
+    $script:sliceEarlyMs = 0
+    return [pscustomobject]@{ a = $r; rounds = $n; asked = @($script:waits | ForEach-Object { $_.ms }); before = @($script:sliceBefore) }
+}
+$run = Invoke-SliceRun300 0
+$a = $run.a
+$rounds = $run.rounds
+$asked = $run.asked
 Check ($a.state -ceq "known" -and $a.value.ended -eq $true -and @($a.value.items).Count -eq 0 -and $a.value.next -eq 7 -and $rounds -le 4 -and $a.value.waitedMs -ge 300 -and $a.value.waitedMs -lt 2000) ("a relay that never says a watch of 300 ms ended is ended by the port when its time is up, empty, the cursor kept (" + $rounds + " slices, " + $a.value.waitedMs + " ms)")
 Check ($asked[0] -eq 200 -and $asked.Count -ge 3 -and $asked[1] -le 100 -and $asked[$asked.Count - 1] -eq 0 -and ($asked | Measure-Object -Sum).Sum -le 300) ("no slice is given more than the watch has left - the waits the relay was asked for add up to no more than the watch - and the last ask, once the time is up, does not wait (" + ($asked -join ",") + ")")
+# T-0557, RED: a relay whose wait returns 50 ms EARLY, as Start-Sleep does on a coarse Windows tick (nightly
+# 2026-12-01 asked 200,105,0 and 12-02 asked 200,101,0). The port keeps its own rule - each slice is at most
+# what its clock says is left - and the check above, which assumes a 200 ms wait moves the clock 200 ms, fails.
+$early = Invoke-SliceRun300 50
+$askedEarly = $early.asked
+$ruleHolds = $askedEarly.Count -ge 3 -and $askedEarly.Count -eq $early.before.Count -and $askedEarly[0] -eq 200 -and $askedEarly[$askedEarly.Count - 1] -eq 0
+for ($i = 0; $i -lt $askedEarly.Count -and $ruleHolds; $i++) { if ($askedEarly[$i] -gt [System.Math]::Max(0, 300 - $early.before[$i])) { $ruleHolds = $false } }
+Check $ruleHolds ("the port still gives no slice more than its own clock says is left, when a wait returns early (" + ($askedEarly -join ",") + " against clock readings " + ($early.before -join ",") + ")")
+Check ($askedEarly[0] -eq 200 -and $askedEarly.Count -ge 3 -and $askedEarly[1] -le 100 -and $askedEarly[$askedEarly.Count - 1] -eq 0 -and ($askedEarly | Measure-Object -Sum).Sum -le 300) ("OLD CHECK on the early waiter: no slice is given more than the watch has left (" + ($askedEarly -join ",") + ")")
 $script:waits.Clear()
 $o = Open-HordeRelayWatch -Connection $sliced -Mailbox $mb -Since 0 -TimeoutMs 2000
 $a = Wait-HordeRelayWatch -Watch $o.value -WaitMs 500 -Last
