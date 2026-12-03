@@ -66,6 +66,9 @@ try {
     Remove-Item -LiteralPath (Join-Path $stDir "github-status.token") -Force
     $t = Read-HordeNightlyStatusToken -Dir $stDir -Owner "Own"
     Check ($t.token -ceq "") "an empty per-owner file and no generic one: no token"
+    [System.IO.File]::WriteAllText((Join-Path $stDir "github-status.a b.token"), "ODD-OWNER-TOKEN")
+    $t = Read-HordeNightlyStatusToken -Dir $stDir -Owner "a b"
+    Check ($t.token -ceq "") "an owner name with a character outside letters, digits, dot, dash and underscore reads no file, even one that exists"
     $t = Read-HordeNightlyStatusToken -Dir $stDir -Owner "..\evil"
     Check ($t.token -ceq "") "an owner name with path characters reads no file"
     $t = Read-HordeNightlyStatusToken -Dir (Join-Path $stDir "nope") -Owner "Own"
