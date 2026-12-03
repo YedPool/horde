@@ -1097,7 +1097,7 @@ exit $code
     # T-0562: THE NIGHT POSTS A postmerge-net COMMIT STATUS ON EACH TESTED SHA, through the real tool, with a stand-in sender
     # (a script that records what it was asked, so no night here ever reaches GitHub). The release gate reads these statuses.
     $stPlant = "PLANTED-STATUS-TOKEN-7f3a9c"
-    function Invoke-StatusNight { param([string]$Name, [string]$Exit = "0", [string]$Token = "", [switch]$Throwing, [switch]$NoSenderArg, [switch]$NoDir, [string[]]$More = @(), [string]$At = "", [string]$Mutex = "")
+    function Invoke-StatusNight { param([string]$Name, [string]$Exit = "0", [string]$Token = "", [switch]$Throwing, [switch]$NoSenderArg, [switch]$NoDir, [string[]]$More = @(), [string]$At = "", [string]$Mutex = "", [switch]$BlockReport)
         $dir = Join-Path $bc ("st-" + $Name); [void][System.IO.Directory]::CreateDirectory($dir)
         $org = Join-Path $dir "origin"; [void][System.IO.Directory]::CreateDirectory($org)
         [void](Git $org @("init", "-q", "-b", "main")); [System.IO.File]::WriteAllText((Join-Path $org "a.txt"), "base"); [void](Git $org @("add", "-A")); [void](Git $org @("commit", "-q", "-m", "base"))
@@ -1106,7 +1106,9 @@ exit $code
         $tdir = Join-Path $dir "secrets"; [void][System.IO.Directory]::CreateDirectory($tdir)
         if ($Token -ne "") { [System.IO.File]::WriteAllText((Join-Path $tdir "github-status.fix.token"), $Token) }
         $sender = Join-Path $dir "sender.ps1"
+        $rfPath = Join-Path $wr ("reports\" + $qNight.ToString("yyyy-MM-dd") + ".txt")
         $sbody = 'param([string]$Uri, $Headers, [string]$Body, [int]$TimeoutSeconds)' + "`r`n" + 'Add-Content -LiteralPath (Join-Path $PSScriptRoot "sent.txt") -Value ($Uri + " " + $Body + " auth-ok=" + ($Headers["Authorization"] -ceq "Bearer ' + $stPlant + '"))' + "`r`n"
+        $sbody += 'Add-Content -LiteralPath (Join-Path $PSScriptRoot "exists.txt") -Value (Test-Path -LiteralPath ' + "'" + $rfPath + "'" + ' -PathType Leaf)' + "`r`n"
         if ($Throwing) { $sbody += 'throw ("The remote server returned an error: (500) Server Error. Bearer ' + $stPlant + '")' + "`r`n" }
         [System.IO.File]::WriteAllText($sender, $sbody)
         [System.IO.File]::WriteAllText((Join-Path $bc "exit.txt"), "0")
@@ -1118,6 +1120,9 @@ exit $code
             foreach ($n in @("one", "two")) { [System.IO.File]::WriteAllText((Join-Path $org ($n + ".txt")), $n); [void](Git $org @("add", "-A")); [void](Git $org @("commit", "-q", "-m", $n)) }
             [System.IO.File]::WriteAllText((Join-Path $bc "exit.txt"), $Exit)
         }
+        # Night 1 left a report of the same date: take it away, so a sender that finds one found the night's own report.
+        if (Test-Path -LiteralPath $rfPath) { Remove-Item -LiteralPath $rfPath -Force }
+        if ($BlockReport) { [void][System.IO.Directory]::CreateDirectory($rfPath) }
         $extra = @()
         if (-not $NoDir) { $extra += @("-StatusTokenDir", $tdir) }
         if (-not $NoSenderArg) { $extra += @("-StatusSender", $sender) }
@@ -1126,7 +1131,9 @@ exit $code
         $code = $LASTEXITCODE
         $sent = Join-Path $dir "sent.txt"
         $rf = Join-Path $wr ("reports\" + $qNight.ToString("yyyy-MM-dd") + ".txt")
-        return [pscustomobject]@{ code = $code; out = ($out -join "`n"); sent = @($(if (Test-Path -LiteralPath $sent) { Get-Content -LiteralPath $sent } else { @() })); log = (& { $lg = [System.IO.File]::ReadAllText((Join-Path $wr "nightly.log")); $lg.Substring([Math]::Max(0, $lg.LastIndexOf("window "))) }); report = $(if (Test-Path -LiteralPath $rf) { [System.IO.File]::ReadAllText($rf) } else { "" }); tip = ("" + @(Git $org @("rev-parse", "HEAD"))[0]).Trim() }
+        $stateFile = Join-Path (Join-Path $wr ("Fix__" + $Name)) "state.json"
+        $exFile = Join-Path $dir "exists.txt"
+        return [pscustomobject]@{ state = $(if (Test-Path -LiteralPath $stateFile) { [System.IO.File]::ReadAllText($stateFile) } else { "" }); existed = @($(if (Test-Path -LiteralPath $exFile) { Get-Content -LiteralPath $exFile } else { @() })); code = $code; out = ($out -join "`n"); sent = @($(if (Test-Path -LiteralPath $sent) { Get-Content -LiteralPath $sent } else { @() })); log = (& { $lg = [System.IO.File]::ReadAllText((Join-Path $wr "nightly.log")); $lg.Substring([Math]::Max(0, $lg.LastIndexOf("window "))) }); report = $(if (Test-Path -LiteralPath $rf -PathType Leaf) { [System.IO.File]::ReadAllText($rf) } else { "" }); tip = ("" + @(Git $org @("rev-parse", "HEAD"))[0]).Trim() }
     }
     $s1 = Invoke-StatusNight -Name "Sg" -Token $stPlant
     Check ($s1.code -eq 0) ("T-0562: a clean night with a token ends exit 0 (" + $s1.code + ")")
@@ -1137,6 +1144,10 @@ exit $code
     foreach ($pair in @(@("log", $s1.log), @("stdout", $s1.out), @("report", $s1.report), @("sent record", ($s1.sent -join "`n").Replace("auth-ok", "")))) {
         Check ($pair[1] -notlike ("*" + $stPlant + "*") -and $pair[1] -notlike "*Bearer*") ("T-0562: the planted token and the Authorization header appear nowhere in the " + $pair[0])
     }
+    Check ($s1.existed.Count -eq 1 -and $s1.existed[0] -ceq "True") "T-0562: the status is posted AFTER the report file is written (the sender found it on disk)"
+    Check ($s1.report -like "*Fix/Sg*success posted*" -and $s1.report -notlike "*posting next*") ("T-0562: the report was rewritten with the result, not left saying posting next (" + (@($s1.report -split "`n" | Where-Object { $_ -like "*postmerge-net*" }) -join " | ") + ")")
+    Check ($s1.log -like "*Fix/Sg*success decided, posting next*" -and $s1.log.IndexOf("report written") -ge 0 -and $s1.log.IndexOf("report written") -lt $s1.log.IndexOf("success posted")) "T-0562: the log says the report was written, then that the status was posted"
+    Check ($s1.state -like '*"acceptedReds"*') "T-0562: the saved state carries the accepted-reds field"
     $s2 = Invoke-StatusNight -Name "Sf" -Exit "1" -Token $stPlant
     Check ($s2.sent.Count -eq 1 -and $s2.sent[0] -like '*"state":"failure"*') ("T-0562: a night with a newly red unit posts failure (" + ($s2.sent -join " | ") + ")")
     $s3 = Invoke-StatusNight -Name "Sn"
@@ -1149,6 +1160,38 @@ exit $code
     foreach ($pair in @(@("log", $s4.log), @("stdout", $s4.out), @("report", $s4.report))) {
         Check ($pair[1] -notlike ("*" + $stPlant + "*") -and $pair[1] -notlike "*Bearer*") ("T-0562: after a failed post the token and the header appear nowhere in the " + $pair[0])
     }
+    $s10 = Invoke-StatusNight -Name "Sx" -Token $stPlant -BlockReport
+    Check ($s10.code -eq 1 -and $s10.sent.Count -eq 0) ("T-0562: a night whose report could not be written posts nothing (exit " + $s10.code + ")")
+    # T-0562 (review): guards that answer "nothing owed" while merges came into a horde repo are an anomaly (every merge into horde goes through
+    # horde merge, which queues it): the status is error, through the real tool and a gate that prints the wrapper's nothing-owed line.
+    $hn = Join-Path $bc "st-horde"; [void][System.IO.Directory]::CreateDirectory($hn)
+    $hnOrg = Join-Path $hn "origin"; [void][System.IO.Directory]::CreateDirectory((Join-Path $hnOrg "test\lib"))
+    [void](Git $hnOrg @("init", "-q", "-b", "main"))
+    [System.IO.File]::WriteAllText((Join-Path $hnOrg "test\lib\SuiteFiles.ps1"), "function Get-HordeSuiteFiles { param([string]`$Root) return @(Get-ChildItem -LiteralPath (Join-Path `$Root 'test') -Filter 'test-*.ps1' | Sort-Object Name) }`r`nfunction Get-HordeMachineBoundSuites { return @() }`r`n")
+    [System.IO.File]::WriteAllText((Join-Path $hnOrg "test\test-a.ps1"), "exit 0`r`n")
+    [void](Git $hnOrg @("add", "-A")); [void](Git $hnOrg @("commit", "-q", "-m", "base"))
+    $hnWr = Join-Path $hn "wr"
+    & git.exe clone -q $hnOrg (Join-Path $hnWr "Fix__Hn\tree"); if ($LASTEXITCODE -ne 0) { throw "clone failed" }
+    $hnGate = Join-Path $hn "gate.ps1"
+    [System.IO.File]::WriteAllText($hnGate, @'
+param([string]$Script, [string]$Worktree, [string]$Out, [string]$MinFreeGB, [string]$MinCommitHeadroomGB, [string]$WaitSeconds, [string]$RunSeconds, [string]$ArgsFile)
+if ($Script -ceq "guards-wrap.ps1") { [System.IO.File]::WriteAllText($Out, "stand-in horde`r`nguards-wrap: nothing owed`r`n") } else { [System.IO.File]::WriteAllText($Out, "") }
+Write-Output ("heavy-slot: running " + $Script + " with 5 GB free, output in " + $Out); Write-Output "heavy-slot: released exit=0"; exit 0
+'@)
+    $hnTok = Join-Path $hn "secrets"; [void][System.IO.Directory]::CreateDirectory($hnTok)
+    [System.IO.File]::WriteAllText((Join-Path $hnTok "github-status.fix.token"), $stPlant)
+    $hnSender = Join-Path $hn "sender.ps1"
+    [System.IO.File]::WriteAllText($hnSender, ('param([string]$Uri, $Headers, [string]$Body, [int]$TimeoutSeconds)' + "`r`n" + 'Add-Content -LiteralPath (Join-Path $PSScriptRoot "sent.txt") -Value ($Uri + " " + $Body)' + "`r`n"))
+    $hnCommon = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $root "tools\NightlyNet.ps1"), "-NoTell", "-NoCloseApps", "-BisectReserveMinutes", "0", "-CoverageFloorPercent", "0", "-WorkRoot", $hnWr, "-HeavySlotScript", $hnGate, "-RunSeconds", "60", "-LongRunSeconds", "60", "-Repos", "Fix/Hn:horde:main", "-AtTime", $qNight.ToString("s"))
+    [void]@(& $exe @($hnCommon + @("-MutexName", ("Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N")))))
+    [System.IO.File]::WriteAllText((Join-Path $hnOrg "two.txt"), "two"); [void](Git $hnOrg @("add", "-A")); [void](Git $hnOrg @("commit", "-q", "-m", "a merge"))
+    [void]@(& $exe @($hnCommon + @("-MutexName", ("Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N")), "-StatusTokenDir", $hnTok, "-StatusSender", $hnSender)))
+    $hnSent = @(); if (Test-Path -LiteralPath (Join-Path $hn "sent.txt")) { $hnSent = @(Get-Content -LiteralPath (Join-Path $hn "sent.txt")) }
+    Check ($hnSent.Count -eq 1 -and $hnSent[0] -like '*"state":"error"*' -and $hnSent[0] -like "*guards owed nothing for 1 merges*") ("T-0562: guards that owe nothing while a merge came in post error (" + ($hnSent -join " | ") + ")")
+    Remove-Item -LiteralPath (Join-Path $hn "sent.txt") -Force -ErrorAction SilentlyContinue
+    [void]@(& $exe @($hnCommon + @("-MutexName", ("Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N")), "-StatusTokenDir", $hnTok, "-StatusSender", $hnSender)))
+    $hnSent = @(); if (Test-Path -LiteralPath (Join-Path $hn "sent.txt")) { $hnSent = @(Get-Content -LiteralPath (Join-Path $hn "sent.txt")) }
+    Check ($hnSent.Count -eq 1 -and $hnSent[0] -like '*"state":"success"*') ("T-0562: and the next night, with no merge in between, owes nothing rightly: success (" + ($hnSent -join " | ") + ")")
     $s5 = Invoke-StatusNight -Name "Ss" -Token $stPlant -NoSenderArg
     Check ($s5.sent.Count -eq 0 -and $s5.log -like "*suite run*no commit status posted*") ("T-0562: a suite run (-AtTime, a stand-in gate) with no -StatusSender posts nothing and says so (" + (@($s5.log -split "`n" | Where-Object { $_ -like "*status*" }) -join " | ") + ")")
     $s6 = Invoke-StatusNight -Name "Sr" -Token $stPlant -At "2026-11-01T21:00:00"

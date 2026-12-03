@@ -15,14 +15,18 @@ Set-StrictMode -Version Latest
 Write-Host ""
 Write-Host "--- T-0562: the commit status the night posts on each tested sha: success, failure or error ---" -ForegroundColor Cyan
 function StRow {
-    param([string[]]$Newly = @(), [string[]]$Still = @(), [string[]]$NewRed = @(), [string[]]$Skipped = @(), [string[]]$Hung = @(), [int]$Run = 484, [int]$Unrun = 0, [string]$Incomplete = "", [string]$Guards = "green", $Culprits = @())
-    return [pscustomobject]@{ repo = "Own/Rep"; tip = "0123456789abcdef0123456789abcdef01234567"; lastTip = "x"; merges = @(); guards = [pscustomobject]@{ state = $Guards; text = "" }
-        suiteCount = $Run; unrunCount = $Unrun; incomplete = $Incomplete; culprits = @($Culprits); notes = @(); skipReasons = @{}; pending = @()
-        compare = [pscustomobject]@{ newlyRed = @($Newly); stillRed = @($Still); newRed = @($NewRed); fixed = @(); unrun = @(); hung = @($Hung); skipped = @($Skipped) } }
+    param([string[]]$Newly = @(), [string[]]$Still = @(), [string[]]$NewRed = @(), [string[]]$Skipped = @(), [string[]]$Hung = @(), [string[]]$Accepted = @(), [string[]]$SelfSkipped = @(), [string[]]$SkipWasRed = @(),
+        [int]$Run = 484, [int]$Unrun = 0, [string]$Incomplete = "", [string]$Guards = "green", $Culprits = @(), [int]$Merges = 0, [string]$GuardSha = "")
+    $acc = @{}
+    foreach ($a in $Accepted) { $acc[$a] = [pscustomobject]@{ by = "C"; at = "2026-12-01"; task = "T-0001"; reason = "known" } }
+    $mg = @(); if ($Merges -gt 0) { $mg = @(1..$Merges | ForEach-Object { [pscustomobject]@{ sha = ("" + $_) } }) }
+    return [pscustomobject]@{ repo = "Own/Rep"; tip = "0123456789abcdef0123456789abcdef01234567"; lastTip = "x"; merges = $mg; guards = [pscustomobject]@{ state = $Guards; text = ""; sha = $GuardSha }
+        suiteCount = $Run; unrunCount = $Unrun; incomplete = $Incomplete; culprits = @($Culprits); notes = @(); skipReasons = @{}; pending = @(); acceptedReds = $acc; baselineSet = $false
+        compare = [pscustomobject]@{ newlyRed = @($Newly); stillRed = @($Still); newRed = @($NewRed); fixed = @(); unrun = @(); hung = @($Hung); skipped = @($Skipped); selfSkipped = @($SelfSkipped); skipWasRed = @($SkipWasRed) } }
 }
 $stRep = "2026-12-02.txt"
-$s = Get-HordeNightlyCommitStatus -Row (StRow -Still @("a", "b", "c")) -ReportName $stRep
-Check ($s.state -ceq "success") ("complete night, nothing newly red, three still red: success (" + $s.state + ")")
+$s = Get-HordeNightlyCommitStatus -Row (StRow -Still @("a", "b", "c") -Accepted @("a", "b", "c")) -ReportName $stRep
+Check ($s.state -ceq "success") ("complete night, nothing newly red, three KNOWN still red: success (" + $s.state + ")")
 Check ($s.description -ceq "night 2026-12-02: 484 run, 0 newly red, 3 still red; report 2026-12-02.txt") ("the description names the counts and the report file (" + $s.description + ")")
 Check ((Get-HordeNightlyCommitStatus -Row (StRow) -ReportName $stRep).state -ceq "success") "complete and clean: success"
 Check ((Get-HordeNightlyCommitStatus -Row (StRow -Skipped @("s1", "s2", "s3")) -ReportName $stRep).state -ceq "success") "units skipped because the night lacks their need do not count against it: success"
@@ -41,10 +45,125 @@ $s = Get-HordeNightlyCommitStatus -Row (StRow -Incomplete "the night ran out bef
 Check ($s.state -ceq "error" -and $s.description -like "*incomplete*") ("an incomplete night: error (" + $s.state + ")")
 Check ((Get-HordeNightlyCommitStatus -Row (StRow -Hung @("h1")) -ReportName $stRep).state -ceq "error") "a unit that hung is unproven: error"
 Check ((Get-HordeNightlyCommitStatus -Row (StRow -Newly @("u1") -Unrun 5 -Incomplete "x") -ReportName $stRep).state -ceq "failure") "newly red beats incomplete: failure, the red is the news"
-$ugly = StRow -Newly @("u1") -Still (1..400 | ForEach-Object { "u" + $_ })
-$s = Get-HordeNightlyCommitStatus -Row $ugly -ReportName ("2026-12-02" + [string][char]0xE9 + "x" * 200 + ".txt")
-Check ($s.description.Length -le 140) ("the description is at most 140 characters (" + $s.description.Length + ")")
-Check ($s.description -cmatch '^[\x20-\x7E]*$') "and plain ASCII"
+
+# 1. KNOWN still-red, not any still-red (review of PR 530). Without it a unit red at sha X gave failure on night N, then "still red" on night N+1
+# and success for X, and GitHub keeps only the latest status of a sha.
+$s = Get-HordeNightlyCommitStatus -Row (StRow -Still @("a", "b") -Accepted @("a")) -ReportName $stRep
+Check ($s.state -ceq "failure" -and $s.description -like "*1 unaccepted*") ("a still-red unit that is not accepted: failure (" + $s.state + ", " + $s.description + ")")
+Check ((Get-HordeNightlyCommitStatus -Row (StRow -Still @("a") -Accepted @("zzz")) -ReportName $stRep).state -ceq "failure") "an accepted unit that is not red tonight accepts nothing else"
+Check ((Get-HordeNightlyCommitStatus -Row (StRow -Newly @("a") -Accepted @("a")) -ReportName $stRep).state -ceq "failure") "a newly red unit is a failure even when its name is in the accepted set"
+
+function SimNight {
+    # One night as the tool runs it: compare, acceptance, the row, the status, the state to save. -Units are tonight's verdicts.
+    param($State, [hashtable]$Verdicts, [string]$Date = "2026-12-02")
+    $cmp = Compare-HordeNightlyVerdicts -Now $Verdicts -Last $State.units
+    $stored = $null; if ($State.ContainsKey("acceptedReds")) { $stored = $State.acceptedReds }
+    $ac = Get-HordeNightlyAcceptance -Stored $stored -Compare $cmp -Date $Date
+    $row = StRow
+    $row.compare = $cmp; $row.acceptedReds = $ac.accepted; $row.baselineSet = $ac.baselineSet; $row.suiteCount = $Verdicts.Count
+    $st = Get-HordeNightlyCommitStatus -Row $row -ReportName ($Date + ".txt")
+    $next = Update-HordeNightlyState -State $State -Verdicts $Verdicts -Kind "horde" -Tip "t" -Complete $true -Told $true -Date $Date -AcceptedReds $ac.accepted
+    return [pscustomobject]@{ status = $st; state = $next; accepted = $ac }
+}
+$st0 = @{ lastTip = "a"; units = @{ "u" = "green"; "k" = "red" }; pending = @(); acceptedReds = @{ "k" = [pscustomobject]@{ by = "C"; at = "2026-11-30"; task = "T-0002"; reason = "known" } } }
+$n1 = SimNight -State $st0 -Verdicts @{ "u" = "red"; "k" = "red" } -Date "2026-12-02"
+Check ($n1.status.state -ceq "failure") "night N: u turns red: failure"
+$n2 = SimNight -State $n1.state -Verdicts @{ "u" = "red"; "k" = "red" } -Date "2026-12-03"
+Check ($n2.status.state -ceq "failure") ("night N+1: u is only still red, but it was never accepted: still failure (" + $n2.status.state + ")")
+Check (@($n2.state.acceptedReds.Keys).Count -eq 1 -and $n2.state.acceptedReds.ContainsKey("k") -and -not $n2.state.acceptedReds.ContainsKey("u")) "and nothing put u into the accepted set by itself"
+$n3 = SimNight -State $n2.state -Verdicts @{ "u" = "green"; "k" = "red" } -Date "2026-12-04"
+Check ($n3.status.state -ceq "success") "night N+2: u is fixed, only the accepted k is red: success"
+$n4 = SimNight -State $n3.state -Verdicts @{ "u" = "green"; "k" = "green" } -Date "2026-12-05"
+Check (@($n4.state.acceptedReds.Keys).Count -eq 0) "k goes green: it leaves the accepted set"
+$n5 = SimNight -State $n4.state -Verdicts @{ "u" = "green"; "k" = "red" } -Date "2026-12-06"
+$n6 = SimNight -State $n5.state -Verdicts @{ "u" = "green"; "k" = "red" } -Date "2026-12-07"
+Check ($n5.status.state -ceq "failure" -and $n6.status.state -ceq "failure") "k red again is newly red, then still red, and never comes back as accepted on its own"
+$nR = SimNight -State @{ lastTip = "a"; units = @{ "k" = "red" }; pending = @(); acceptedReds = @{ "k" = $st0.acceptedReds["k"] } } -Verdicts @{ "k" = "skip" }
+Check ($nR.state.acceptedReds.ContainsKey("k")) "a unit that only skipped tonight (red last night) stays accepted: the skip says nothing"
+$nU = SimNight -State @{ lastTip = "a"; units = @{ "k" = "red" }; pending = @(); acceptedReds = @{ "k" = $st0.acceptedReds["k"] } } -Verdicts @{ "other" = "green" }
+Check ($nU.state.acceptedReds.ContainsKey("k")) "a unit that did not run tonight stays accepted"
+
+# Bootstrap: the field is absent (the first night after deploy), so tonight's still-red units (red tonight AND last night) seed it.
+$cmpB = [pscustomobject]@{ newlyRed = @("n"); stillRed = @("a", "b"); newRed = @("w"); fixed = @(); unrun = @(); hung = @(); skipped = @(); selfSkipped = @(); skipWasRed = @() }
+$ac = Get-HordeNightlyAcceptance -Stored $null -Compare $cmpB -Date "2026-12-02"
+Check ($ac.baselineSet -eq $true -and @($ac.accepted.Keys).Count -eq 2 -and $ac.accepted.ContainsKey("a") -and $ac.accepted.ContainsKey("b")) "no field yet: the baseline is tonight's still-red units, and says it was set"
+Check (-not $ac.accepted.ContainsKey("n") -and -not $ac.accepted.ContainsKey("w")) "a newly red unit and a red with no verdict last night are not seeded"
+Check ($ac.accepted["a"].by -ceq "seed" -and $ac.accepted["a"].at -ceq "2026-12-02" -and $ac.accepted["a"].reason -ceq "first night baseline") "a seeded entry says by seed, the seed night's date and reason first night baseline"
+$ac2 = Get-HordeNightlyAcceptance -Stored @{ "a" = $ac.accepted["a"] } -Compare $cmpB -Date "2026-12-03"
+Check ($ac2.baselineSet -eq $false -and @($ac2.accepted.Keys).Count -eq 1 -and -not $ac2.accepted.ContainsKey("b")) "a field already there is never seeded again, and tonight's other still-red unit is not added"
+$ac3 = Get-HordeNightlyAcceptance -Stored @{} -Compare $cmpB -Date "2026-12-03"
+Check ($ac3.baselineSet -eq $false -and @($ac3.accepted.Keys).Count -eq 0) "an empty field is still a field: nothing is seeded"
+$stBase = @{ lastTip = "a"; units = @{ "a" = "red"; "b" = "red" }; pending = @() }
+$nB = SimNight -State $stBase -Verdicts @{ "a" = "red"; "b" = "red"; "c" = "green" }
+Check ($nB.status.state -ceq "success" -and $nB.accepted.baselineSet -eq $true) "the first night after deploy: the still-red units are the baseline and the status is success"
+Check (@($nB.state.acceptedReds.Keys).Count -eq 2 -and $nB.state.acceptedReds["a"].by -ceq "seed") "and the saved state carries the seeded entries"
+
+# 2. Nothing ran, or the coverage floor names the repo: error, never success.
+Check ((Get-HordeNightlyCommitStatus -Row (StRow -Run 0 -Unrun 0) -ReportName $stRep).state -ceq "error") "a repo where nothing ran (run count 0): error"
+Check ((Get-HordeNightlyCommitStatus -Row (StRow -Run 0 -Unrun 0) -ReportName $stRep -CoverageFloorPercent 90).state -ceq "error") "and with a coverage floor too"
+Check ((Get-HordeNightlyCommitStatus -Row (StRow -Run 80) -ReportName $stRep -CoverageFloorPercent 90).state -ceq "success") "a complete night over the floor is still success"
+
+# 3. A malformed row fails closed: each required field, missing, is an error.
+foreach ($miss in @("compare", "compare.newlyRed", "compare.stillRed", "compare.hung", "unrunCount", "incomplete", "guards", "guards.state", "suiteCount", "acceptedReds")) {
+    $r = StRow
+    if ($miss -like "compare.*") { $r.compare.PSObject.Properties.Remove($miss.Substring(8)) }
+    elseif ($miss -like "guards.*") { $r.guards.PSObject.Properties.Remove($miss.Substring(7)) }
+    else { $r.PSObject.Properties.Remove($miss) }
+    $s = Get-HordeNightlyCommitStatus -Row $r -ReportName $stRep
+    Check ($s.state -ceq "error" -and $s.description -like "*malformed*") ("a row with no " + $miss + " is an error (" + $s.state + ", " + $s.description + ")")
+}
+Check ((Get-HordeNightlyCommitStatus -Row (StRow -Guards "") -ReportName $stRep).state -ceq "error") "an empty guards state is bad: error"
+Check ((Get-HordeNightlyCommitStatus -Row $null -ReportName $stRep).state -ceq "error") "no row at all: error"
+$r = StRow; $r.unrunCount = "many"
+Check ((Get-HordeNightlyCommitStatus -Row $r -ReportName $stRep).state -ceq "error") "an unrun count that is not a number: error"
+$r = StRow -Newly @("u"); $r.PSObject.Properties.Remove("guards")
+Check ((Get-HordeNightlyCommitStatus -Row $r -ReportName $stRep).state -ceq "failure") "a malformed row that also has a newly red unit is still a failure: the red is the news"
+
+# 4. Guards: nothing owed with merges in the range is an anomaly, and a sha the guards ran on must be the tip.
+$s = Get-HordeNightlyCommitStatus -Row (StRow -Guards "nothing owed" -Merges 3) -ReportName $stRep
+Check ($s.state -ceq "error" -and $s.description -like "*owed nothing*3 merges*") ("guards say nothing owed but 3 merges came in: error (" + $s.state + ", " + $s.description + ")")
+Check ((Get-HordeNightlyCommitStatus -Row (StRow -Guards "nothing owed" -Merges 0) -ReportName $stRep).state -ceq "success") "nothing owed and no merges in the range: success"
+$r = StRow -Guards "nothing owed"; $r.PSObject.Properties.Remove("merges")
+Check ((Get-HordeNightlyCommitStatus -Row $r -ReportName $stRep).state -ceq "error") "nothing owed and the merge range unknown: error"
+Check ((Get-HordeNightlyCommitStatus -Row (StRow -GuardSha "ffffffffffffffffffffffffffffffffffffffff") -ReportName $stRep).state -ceq "error") "guards that name another sha than the tip: error"
+Check ((Get-HordeNightlyCommitStatus -Row (StRow -GuardSha "01234567") -ReportName $stRep).state -ceq "success") "guards that name the tip (a prefix of it): success"
+Check ((Get-HordeNightlyCommitStatus -Row (StRow -Newly @("u") -GuardSha "ffffffff") -ReportName $stRep).state -ceq "failure") "a red unit still beats a guard sha error"
+$a = Get-HordeNightlyGuardsAnswer -ProcessExit 0 -Lines @('{"exit":0,"walkStopped":0,"date":"2026-12-02","repos":[]}')
+Check ($a.code -eq 0 -and $a.state -ceq "nothing owed") ("the wrapper's answer for no repos owed is its own state (" + $a.state + ")")
+$a = Get-HordeNightlyGuardsAnswer -ProcessExit 0 -Lines @('{"exit":0,"walkStopped":0,"date":"2026-12-02","repos":[{"repo":"yedpool/horde","status":"green","merges":3,"checked":3,"skipped":[],"reds":[],"report":"x","why":""}]}')
+Check ($a.code -eq 0 -and $a.state -ceq "green") "a repo checked and green stays green"
+$a = Get-HordeNightlyGuardsAnswer -ProcessExit 0 -Lines @('{"exit":0}')
+Check ($a.state -ceq "green") "a line with no repos field is not read as nothing owed"
+$a = Get-HordeNightlyGuardsAnswer -ProcessExit 0 -Lines @('{"exit":0,"repos":[{"repo":"yedpool/horde","status":"green","sha":"0123456789abcdef0123456789abcdef01234567"}]}')
+Check ($a.sha -ceq "0123456789abcdef0123456789abcdef01234567") "a sha the answer names is carried"
+$g = Get-HordeNightlyGuardsOutputState -Code 0 -Output "stand-in horde`nguards-wrap: nothing owed"
+Check ($g.state -ceq "nothing owed") "the wrapper's last line nothing owed gives that state"
+$g = Get-HordeNightlyGuardsOutputState -Code 0 -Output "guards-wrap: green"
+Check ($g.state -ceq "green") "its last line green gives green"
+$g = Get-HordeNightlyGuardsOutputState -Code 0 -Output "something nothing owed in a report line`nguards-wrap: green"
+Check ($g.state -ceq "green") "a report line that says nothing owed is not the wrapper's state line"
+$g = Get-HordeNightlyGuardsOutputState -Code 0 -Output "guards-wrap: ran-on 0123456789abcdef`nguards-wrap: green"
+Check ($g.sha -ceq "0123456789abcdef") "a ran-on line names the sha"
+$g = Get-HordeNightlyGuardsOutputState -Code 1 -Output "guards-wrap: nothing owed"
+Check ($g.state -ceq "RED") "an exit of 1 is red whatever the text says"
+
+# 6. A unit that skipped itself tonight but was red last night: its red is unverified, so error. Self-skips are counted.
+$cs = Compare-HordeNightlyVerdicts -Now @{ "a" = "skip"; "b" = "skip"; "c" = "green" } -Last @{ "a" = "red"; "b" = "green"; "c" = "green" }
+Check (@($cs.selfSkipped).Count -eq 2 -and @($cs.skipWasRed).Count -eq 1 -and @($cs.skipWasRed)[0] -ceq "a") "the compare lists the self-skipped units and the ones that were red last night"
+$s = Get-HordeNightlyCommitStatus -Row (StRow -SelfSkipped @("a") -SkipWasRed @("a")) -ReportName $stRep
+Check ($s.state -ceq "error" -and $s.description -like "*1 self-skipped*") ("a self-skipped unit that was red last night: error, counted (" + $s.state + ", " + $s.description + ")")
+$s = Get-HordeNightlyCommitStatus -Row (StRow -SelfSkipped @("b", "c")) -ReportName $stRep
+Check ($s.state -ceq "success" -and $s.description -like "*2 self-skipped*") ("self-skipped units that were not red: success, counted (" + $s.description + ")")
+
+# 8. The description: the report name is always kept, the counts are what is cut.
+$many = StRow -Newly (1..9 | ForEach-Object { "u" + $_ }) -Still (1..400 | ForEach-Object { "s" + $_ }) -Run 123456789 -Unrun 987654321 -Incomplete "x" -Hung @("h") -Guards "RED" -SelfSkipped @("q") -SkipWasRed @("q") -Merges 5
+$s = Get-HordeNightlyCommitStatus -Row $many -ReportName $stRep
+Check ($s.description.Length -le 140 -and $s.description -clike "*; report 2026-12-02.txt") ("a long description keeps its report name (" + $s.description.Length + ": " + $s.description + ")")
+Check ($s.description -cmatch '^[\x20-\x7E]*$') "and is plain ASCII"
+$s = Get-HordeNightlyCommitStatus -Row $many -ReportName "2026-12-02-REFUSED-AND-RETRIED-AGAIN.txt"
+Check ($s.description.Length -le 140 -and $s.description -clike "*; report 2026-12-02-REFUSED-AND-RETRIED-AGAIN.txt") "a longer report name is kept whole too"
+$s = Get-HordeNightlyCommitStatus -Row (StRow -Newly @("u")) -ReportName ("2026-12-02" + [string][char]0xE9 + "x" * 200 + ".txt")
+Check ($s.description.Length -le 140 -and $s.description -cmatch '^[\x20-\x7E]*$') ("an absurd report name is still cut to 140 characters of ASCII (" + $s.description.Length + ")")
 
 $stPlant = "PLANTED-STATUS-TOKEN-7f3a9c"
 $stDir = Join-Path ([System.IO.Path]::GetTempPath()) ("horde-status-" + [guid]::NewGuid().ToString("N"))
@@ -103,7 +222,7 @@ try {
     $script:StSeen = @()
     [System.IO.File]::WriteAllText((Join-Path $stDir "github-status.own.token"), "OWNER-TOKEN-2")
     [System.IO.File]::WriteAllText((Join-Path $stDir "github-status.token"), "GENERIC-TOKEN-1")
-    $rowA = StRow -Still @("a")
+    $rowA = StRow -Still @("a") -Accepted @("a")
     $rowB = StRow -Newly @("n"); $rowB.repo = "Elsewhere/Two"; $rowB.tip = "fedcba9876543210fedcba9876543210fedcba98"
     $lines = @(Publish-HordeNightlyCommitStatuses -Rows @($rowA, $rowB) -ReportName $stRep -TokenDir $stDir -Sender $okSender)
     Check ($script:StSeen.Count -eq 2) ("two rows, two posts (" + $script:StSeen.Count + ")")
@@ -138,5 +257,174 @@ try {
 } finally { Remove-Item -LiteralPath $stDir -Recurse -Force -ErrorAction SilentlyContinue }
 $rpt = New-HordeNightlyReport -Date "2026-12-02" -Repos @((StRow -Still @("a"))) -StatusLines @("STATUS postmerge-net Own/Rep 01234567: success posted")
 Check ($rpt -like "*STATUS postmerge-net Own/Rep 01234567: success posted*") "the report carries the status lines it is given"
+
+
+Write-Host ""
+Write-Host "--- T-0562 review: plan first, post after the report; the real sender against a local listener; accepting a red by hand ---" -ForegroundColor Cyan
+$stDir2 = Join-Path ([System.IO.Path]::GetTempPath()) ("horde-status2-" + [guid]::NewGuid().ToString("N"))
+$stSrv = $null; $stSrvPs = $null
+try {
+    [void][System.IO.Directory]::CreateDirectory($stDir2)
+    [System.IO.File]::WriteAllText((Join-Path $stDir2 "github-status.token"), $stPlant)
+    # 5. The plan decides and says "posting next"; nothing is sent until the plan is sent.
+    $script:StSeen2 = @()
+    $okSender2 = { param($Uri, $Headers, $Body, $TimeoutSeconds) $script:StSeen2 += $Uri }
+    $rowP = StRow -Still @("a") -Accepted @("a"); $rowP.baselineSet = $true
+    $plan = @(New-HordeNightlyStatusPlan -Rows @($rowP) -ReportName $stRep -TokenDir $stDir2 -CoverageFloorPercent 90)
+    Check ($plan.Count -eq 1 -and $plan[0].state -ceq "success" -and $script:StSeen2.Count -eq 0) "planning decides the state and sends nothing"
+    Check ($plan[0].line -like "*Own/Rep 01234567: success decided, posting next*" -and $plan[0].line -like "*baseline set*") ("the plan line says what was decided, posting next, and baseline set (" + $plan[0].line + ")")
+    Check ($plan[0].line -notlike ("*" + $stPlant + "*")) "and never holds the token"
+    $res = @(Send-HordeNightlyStatusPlan -Plan $plan -Sender $okSender2)
+    Check ($script:StSeen2.Count -eq 1 -and $res.Count -eq 1 -and $res[0] -like "*Own/Rep 01234567: success posted*" -and $res[0] -like "*baseline set*") ("sending the plan posts and says posted (" + ($res -join " | ") + ")")
+    $planNone = @(New-HordeNightlyStatusPlan -Rows @($rowP) -ReportName $stRep -TokenDir (Join-Path $stDir2 "nope"))
+    Check ($planNone[0].line -like "*Own/Rep: no status token: no commit status posted*" -and $planNone[0].state -ceq "success") "a plan with no token says so in its line"
+    $script:StSeen2 = @()
+    $resNone = @(Send-HordeNightlyStatusPlan -Plan $planNone -Sender $okSender2)
+    Check ($script:StSeen2.Count -eq 0 -and $resNone[0] -like "*no status token*") "and sending it posts nothing"
+    $rptB = New-HordeNightlyReport -Date "2026-12-02" -Repos @((StRow -Still @("a", "b") -Accepted @("a")))
+    Check ($rptB -like "*accepted red: a*" -and $rptB -notlike "*accepted red: b*") "the report lists only the still-red units that are accepted"
+    $rpt2 = New-HordeNightlyReport -Date "2026-12-02" -Repos @((StRow -Still @("a") -Accepted @("a"))) -StatusLines @("postmerge-net Own/Rep 01234567: success decided, posting next")
+    Check ($rpt2 -like "*accepted red*a*T-0001*C*") ("the report lists each accepted red that is still red with its owning task (" + (@($rpt2 -split "`n" | Where-Object { $_ -like "*accepted red*" }) -join " | ") + ")")
+
+    # The API base is a parameter: only GitHub, or this machine over http, may get the token.
+    $script:StSeen2 = @()
+    $line = Send-HordeNightlyCommitStatus -Repo "Own/Rep" -Sha "0123456789abcdef" -State "success" -Description "d" -Token $stPlant -Sender $okSender2 -ApiBase "https://evil.example.com"
+    Check ($line -like "*NOT posted*" -and $script:StSeen2.Count -eq 0 -and $line -notlike ("*" + $stPlant + "*")) "an API base that is not GitHub or localhost gets no request and no token"
+    $line = Send-HordeNightlyCommitStatus -Repo "Own/Rep" -Sha "0123456789abcdef" -State "success" -Description "d" -Token $stPlant -Sender $okSender2 -ApiBase "http://api.github.com"
+    Check ($line -like "*NOT posted*" -and $script:StSeen2.Count -eq 0) "plain http to GitHub is refused"
+    $line = Send-HordeNightlyCommitStatus -Repo "Own/Rep" -Sha "0123456789abcdef" -State "success" -Description "d" -Token $stPlant -Sender $okSender2 -ApiBase "http://127.0.0.1:8080/"
+    Check ($line -like "*posted*" -and $script:StSeen2.Count -eq 1 -and $script:StSeen2[0] -ceq "http://127.0.0.1:8080/repos/Own/Rep/statuses/0123456789abcdef") ("a local http base is allowed, and a trailing slash is not doubled (" + ($script:StSeen2 -join ",") + ")")
+
+    # 7. THE REAL SENDER, against a listener of this machine's own, in this shell. Windows PowerShell 5.1's Invoke-RestMethod refuses User-Agent and
+    # Accept inside -Headers, so a sender built on it would have failed on the first real night with nothing in the suite to say so.
+    $probe = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+    $probe.Start(); $stPort = $probe.LocalEndpoint.Port; $probe.Stop()
+    $stLog = Join-Path $stDir2 "seen.jsonl"
+    $stSrv = New-Object System.Net.HttpListener
+    $stSrv.Prefixes.Add("http://127.0.0.1:" + $stPort + "/")
+    $started = $true
+    try { $stSrv.Start() } catch { $started = $false }
+    Check $started ("the stand-in GitHub listens on 127.0.0.1:" + $stPort)
+    if ($started) {
+        $srvCode = {
+            param($Listener, $LogPath, $Count)
+            for ($i = 0; $i -lt $Count; $i++) {
+                $ctx = $Listener.GetContext()
+                $req = $ctx.Request
+                $sr = New-Object System.IO.StreamReader($req.InputStream, [System.Text.Encoding]::UTF8)
+                $body = $sr.ReadToEnd()
+                $rec = [ordered]@{ method = $req.HttpMethod; path = $req.Url.AbsolutePath; body = $body; auth = ("" + $req.Headers["Authorization"]); accept = ("" + $req.Headers["Accept"]); ua = ("" + $req.UserAgent); ctype = ("" + $req.ContentType) } | ConvertTo-Json -Compress
+                Add-Content -LiteralPath $LogPath -Value $rec
+                $code = 201
+                if ($body -like "*FAIL4*") { $code = 422 } elseif ($body -like "*FAIL5*") { $code = 500 } elseif ($body -like "*REDIR*") { $code = 302; $ctx.Response.RedirectLocation = "http://127.0.0.1:1/elsewhere" }
+                $out = [System.Text.Encoding]::UTF8.GetBytes('{"message":"stand-in"}')
+                $ctx.Response.StatusCode = $code
+                $ctx.Response.ContentType = "application/json"
+                $ctx.Response.ContentLength64 = $out.Length
+                $ctx.Response.OutputStream.Write($out, 0, $out.Length)
+                $ctx.Response.Close()
+            }
+        }
+        $stSrvPs = [powershell]::Create()
+        [void]$stSrvPs.AddScript($srvCode).AddArgument($stSrv).AddArgument($stLog).AddArgument(4)
+        $stSrvAsync = $stSrvPs.BeginInvoke()
+        $base = "http://127.0.0.1:" + $stPort
+        $sha40 = "0123456789abcdef0123456789abcdef01234567"
+        $l1 = Send-HordeNightlyCommitStatus -Repo "Own/Rep" -Sha $sha40 -State "success" -Description "night ok" -Token $stPlant -ApiBase $base
+        $l2 = Send-HordeNightlyCommitStatus -Repo "Own/Rep" -Sha $sha40 -State "failure" -Description "FAIL4 night" -Token $stPlant -ApiBase $base
+        $l3 = Send-HordeNightlyCommitStatus -Repo "Own/Rep" -Sha $sha40 -State "error" -Description "FAIL5 night" -Token $stPlant -ApiBase $base
+        $l5 = Send-HordeNightlyCommitStatus -Repo "Own/Rep" -Sha $sha40 -State "success" -Description "REDIR night" -Token $stPlant -ApiBase $base
+        [void]$stSrvAsync.AsyncWaitHandle.WaitOne(20000)
+        $seen = @(); if (Test-Path -LiteralPath $stLog) { $seen = @(Get-Content -LiteralPath $stLog | ForEach-Object { $_ | ConvertFrom-Json }) }
+        Check ($seen.Count -eq 4) ("the listener saw four requests (" + $seen.Count + ")")
+        Check ($l5 -like "*NOT posted*" -and $l5 -like "*302*" -and $l5 -notlike ("*" + $stPlant + "*")) ("a redirect is not followed (the token would go with it): NOT posted with its 302 (" + $l5 + ")")
+        if ($seen.Count -ge 1) {
+            $q = $seen[0]
+            Check ($q.method -ceq "POST") "the real sender uses POST"
+            Check ($q.path -ceq ("/repos/Own/Rep/statuses/" + $sha40)) ("the path is /repos/OWNER/REPO/statuses/SHA (" + $q.path + ")")
+            $qb = $q.body | ConvertFrom-Json
+            Check ($qb.state -ceq "success" -and $qb.context -ceq "postmerge-net" -and $qb.description -ceq "night ok") "the JSON body is state, context postmerge-net and description"
+            Check ($q.auth -ceq ("Bearer " + $stPlant)) "the Authorization header is Bearer plus the token"
+            Check ($q.accept -ceq "application/vnd.github+json") ("the Accept header arrived (" + $q.accept + ")")
+            Check ($q.ua -ceq "horde-nightly-net") ("the User-Agent arrived (" + $q.ua + ")")
+            Check ($q.ctype -like "application/json*") ("and the body is sent as JSON (" + $q.ctype + ")")
+        }
+        Check ($l1 -like "*Own/Rep*success posted*") ("a 201 is posted (" + $l1 + ")")
+        Check ($l2 -like "*NOT posted*" -and $l2 -like "*422*" -and $l2 -notlike ("*" + $stPlant + "*") -and $l2 -notlike "*Bearer*") ("a 4xx is a NOT posted line with its status and no token (" + $l2 + ")")
+        Check ($l3 -like "*NOT posted*" -and $l3 -like "*500*" -and $l3 -notlike ("*" + $stPlant + "*") -and $l3 -notlike "*Bearer*") ("a 5xx is a NOT posted line with its status and no token (" + $l3 + ")")
+        $stSrv.Close(); $stSrv = $null
+        $l4 = Send-HordeNightlyCommitStatus -Repo "Own/Rep" -Sha $sha40 -State "success" -Description "closed" -Token $stPlant -ApiBase $base
+        Check ($l4 -like "*NOT posted*" -and $l4 -notlike ("*" + $stPlant + "*") -and $l4 -notlike "*Bearer*") ("a connection that is refused is a NOT posted line with no token (" + $l4 + ")")
+    }
+} finally {
+    if ($null -ne $stSrv) { try { $stSrv.Close() } catch { } }
+    if ($null -ne $stSrvPs) { try { $stSrvPs.Dispose() } catch { } }
+    Remove-Item -LiteralPath $stDir2 -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# Accepting a red by hand: the only way, beside the first-night seed, into the accepted set.
+$acc = Join-Path $root "tools\nightly\Accept-NightlyRed.ps1"
+$exe = (Get-Process -Id $PID).Path
+$aw = Join-Path ([System.IO.Path]::GetTempPath()) ("horde-accept-" + [guid]::NewGuid().ToString("N"))
+try {
+    $repoDir = Join-Path $aw "Own__Rep"; [void][System.IO.Directory]::CreateDirectory($repoDir)
+    $sp = Join-Path $repoDir "state.json"
+    $seedRec = '{ "by": "seed", "at": "2026-12-01", "task": "", "reason": "first night baseline" }'
+    function Write-AcceptState { param([string]$Units = '"a|ps51": "red", "g|ps51": "green"', [string]$Accepted = ('"s|ps51": ' + $seedRec)) [System.IO.File]::WriteAllText($sp, ('{ "lastTip": "abc", "units": { ' + $Units + ' }, "pending": [], "acceptedReds": { ' + $Accepted + ' } }')) }
+    function Run-Accept { param([string[]]$More, [string]$Mutex = "")
+        $mx = $(if ($Mutex -ne "") { $Mutex } else { "Local\horde-accept-test-" + [guid]::NewGuid().ToString("N") })
+        $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File $acc -WorkRoot $aw -MutexName $mx @More)
+        return [pscustomobject]@{ code = $LASTEXITCODE; out = ($o -join "`n") }
+    }
+    $good = @("-Repo", "Own/Rep", "-Unit", "a|ps51", "-Task", "T-0562", "-By", "U", "-Reason", "known flake owned by the lane")
+    Write-AcceptState
+    $r = Run-Accept -More $good
+    $st = ConvertFrom-HordeJson ([System.IO.File]::ReadAllText($sp))
+    Check ($r.code -eq 0) ("a good call exits 0 (" + $r.code + ": " + $r.out + ")")
+    Check ($st.acceptedReds.'a|ps51'.by -ceq "U" -and $st.acceptedReds.'a|ps51'.task -ceq "T-0562" -and $st.acceptedReds.'a|ps51'.reason -ceq "known flake owned by the lane" -and $st.acceptedReds.'a|ps51'.at -match '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$') "the entry keeps who, when (UTC), the task and the reason"
+    Check ($st.acceptedReds.'s|ps51'.by -ceq "seed" -and $st.lastTip -ceq "abc" -and $st.units.'a|ps51' -ceq "red") "the seeded entry, the tip and the verdicts are kept"
+    Check (-not (Test-Path -LiteralPath ($sp + ".tmp"))) "no half-written file is left"
+    $before = [System.IO.File]::ReadAllText($sp)
+    $r = Run-Accept -More $good
+    Check ($r.code -ne 0 -and $r.out -like "*already accepted*" -and [System.IO.File]::ReadAllText($sp) -ceq $before) "a unit already accepted is refused and the file is untouched"
+    $refusals = @(
+        @("a missing task", @("-Repo", "Own/Rep", "-Unit", "a|ps51", "-By", "U", "-Reason", "r")),
+        @("a malformed task", @("-Repo", "Own/Rep", "-Unit", "a|ps51", "-Task", "T-12", "-By", "U", "-Reason", "r")),
+        @("a task that is not a task id", @("-Repo", "Own/Rep", "-Unit", "a|ps51", "-Task", "fix it", "-By", "U", "-Reason", "r")),
+        @("a missing by", @("-Repo", "Own/Rep", "-Unit", "a|ps51", "-Task", "T-0562", "-Reason", "r")),
+        @("a malformed by", @("-Repo", "Own/Rep", "-Unit", "a|ps51", "-Task", "T-0562", "-By", "U!?", "-Reason", "r")),
+        @("an empty reason", @("-Repo", "Own/Rep", "-Unit", "a|ps51", "-Task", "T-0562", "-By", "U", "-Reason", "  ")),
+        @("a reason with a line break", @("-Repo", "Own/Rep", "-Unit", "a|ps51", "-Task", "T-0562", "-By", "U", "-Reason", "line one`nline two")),
+        @("a malformed repo", @("-Repo", "Own", "-Unit", "a|ps51", "-Task", "T-0562", "-By", "U", "-Reason", "r")),
+        @("a repo with no state", @("-Repo", "Own/Nothing", "-Unit", "a|ps51", "-Task", "T-0562", "-By", "U", "-Reason", "r")),
+        @("a unit that is green", @("-Repo", "Own/Rep", "-Unit", "g|ps51", "-Task", "T-0562", "-By", "U", "-Reason", "r")),
+        @("a unit that is not in the saved verdicts", @("-Repo", "Own/Rep", "-Unit", "zzz|ps51", "-Task", "T-0562", "-By", "U", "-Reason", "r"))
+    )
+    foreach ($rf in $refusals) {
+        Write-AcceptState
+        $before = [System.IO.File]::ReadAllText($sp)
+        $r = Run-Accept -More $rf[1]
+        Check ($r.code -ne 0 -and [System.IO.File]::ReadAllText($sp) -ceq $before) ("refused, nothing written: " + $rf[0] + " (exit " + $r.code + ")")
+    }
+    [System.IO.File]::WriteAllText($sp, '{ "lastTip": "abc", "units": { "a|ps51": "red" }, "pending": [] }')
+    $before = [System.IO.File]::ReadAllText($sp)
+    $r = Run-Accept -More $good
+    Check ($r.code -ne 0 -and $r.out -like "*baseline*" -and [System.IO.File]::ReadAllText($sp) -ceq $before) "a state with no accepted set yet (before the first-night seed) refuses: the seed is not pre-empted by hand"
+    Write-AcceptState
+    $before = [System.IO.File]::ReadAllText($sp)
+    $busy = "Local\horde-accept-test-" + [guid]::NewGuid().ToString("N")
+    $lock = New-Object System.Threading.Mutex($true, $busy)
+    try { $r = Run-Accept -More $good -Mutex $busy } finally { $lock.ReleaseMutex(); $lock.Dispose() }
+    Check ($r.code -ne 0 -and $r.out -like "*holds the lock*" -and [System.IO.File]::ReadAllText($sp) -ceq $before) "while the net holds its lock nothing is written"
+    [System.IO.File]::WriteAllText($sp, "{ not json")
+    $r = Run-Accept -More $good
+    Check ($r.code -ne 0 -and [System.IO.File]::ReadAllText($sp) -ceq "{ not json") "an unreadable state is refused and left as it is"
+    # Nothing adds itself: no function of the net's own night puts a unit into the set.
+    $state0 = @{ lastTip = "a"; units = @{ "x" = "red" }; pending = @(); acceptedReds = @{} }
+    $nx = SimNight -State $state0 -Verdicts @{ "x" = "red"; "y" = "red" }
+    $nx2 = SimNight -State $nx.state -Verdicts @{ "x" = "red"; "y" = "red" }
+    $nx3 = SimNight -State $nx2.state -Verdicts @{ "x" = "red"; "y" = "red" }
+    Check (@($nx3.state.acceptedReds.Keys).Count -eq 0 -and $nx3.status.state -ceq "failure") "three nights of the same reds with nobody accepting: the set stays empty and the status stays failure"
+} finally { Remove-Item -LiteralPath $aw -Recurse -Force -ErrorAction SilentlyContinue }
 
 Complete-HordeSuite -Success "the night's commit status is success only for a complete night with nothing newly red (a flaky red included), failure for any newly red unit, error when the night proves nothing; its description is short ASCII naming the counts and the report; the token comes from a per-owner file, else the generic one, and never reaches a line; a missing token or a throwing sender posts nothing and never fails the night"
