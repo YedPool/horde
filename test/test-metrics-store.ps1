@@ -140,14 +140,14 @@ try {
     $path = Write-HordeMetricsRecord -Record $rec -Adapter "harness-a" -Name "session-1"
     Check ($path -like ((Get-HordeMetricsDir) + "\summaries\harness-a\session-1.json")) "a record is written under the metrics folder, by adapter and name"
     $text = [System.IO.File]::ReadAllText($path)
-    Check ($text -like '*"at":  "2026-10-01T12:34:56.789Z"*') "times are written as UTC ISO 8601 text, not PowerShell's Date() form"
-    Check ($text -like '*"startedAt":  "2026-10-01T12:34:56.789Z"*' -and $text -like '*"state":  "known"*') "a time inside an answer's value is converted too, and the state is written"
-    Check ($text -like '*"state":  "unknown"*' -and $text -like '*"reason":  "why"*') "an unknown keeps its reason"
+    Check ($text -match '"at":\s*"2026-10-01T12:34:56\.789Z"') "times are written as UTC ISO 8601 text, not PowerShell's Date() form"
+    Check ($text -match '"startedAt":\s*"2026-10-01T12:34:56\.789Z"' -and $text -match '"state":\s*"known"') "a time inside an answer's value is converted too, and the state is written"
+    Check ($text -match '"state":\s*"unknown"' -and $text -match '"reason":\s*"why"') "an unknown keeps its reason"
     $back = ConvertFrom-HordeJsonObject -Text ($text)
     Check (@($back["list"]).Count -eq 2) "a list stays a list"
     $rec.schemaVersion = 2
     $null = Write-HordeMetricsRecord -Record $rec -Adapter "harness-a" -Name "session-1"
-    Check ([System.IO.File]::ReadAllText($path) -like '*"schemaVersion":  2*') "writing again replaces the record whole"
+    Check ([System.IO.File]::ReadAllText($path) -match '"schemaVersion":\s*2') "writing again replaces the record whole"
     Check (@(Get-ChildItem -LiteralPath (Split-Path -Parent $path) -Force).Count -eq 1) "and leaves no temporary file behind"
     Check (Throws { Write-HordeMetricsRecord -Record $rec -Adapter "harness-a" -Name "..\escape" } "not a record name") "a name that could climb out of the folder is refused"
     Check (Throws { Write-HordeMetricsRecord -Record $rec -Adapter "Harness A" -Name "x" } "not an adapter name") "an adapter name that is not a folder-safe word is refused"
