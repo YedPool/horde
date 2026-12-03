@@ -16,13 +16,12 @@ Write-Host ""
 Write-Host "--- T-0562: the commit status the night posts on each tested sha: success, failure or error ---" -ForegroundColor Cyan
 function StRow {
     param([string[]]$Newly = @(), [string[]]$Still = @(), [string[]]$NewRed = @(), [string[]]$Skipped = @(), [string[]]$Hung = @(), [string[]]$Accepted = @(), [string[]]$SelfSkipped = @(), [string[]]$SkipWasRed = @(),
-        [int]$Run = 484, [int]$Unrun = 0, [string]$Incomplete = "", [string]$Guards = "green", $Culprits = @(), [int]$Merges = 0, [string]$GuardSha = "")
+        [int]$Run = 484, [int]$Unrun = 0, [string]$Incomplete = "", [string]$Guards = "green", $Culprits = @(), [int]$Unchecked = 0, [string]$LastTip = "x", [string[]]$SkipWasGreen = @(), [string[]]$SkippedWasRed = @(), [bool]$Dropped = $false)
     $acc = @{}
     foreach ($a in $Accepted) { $acc[$a] = [pscustomobject]@{ by = "C"; at = "2026-12-01"; task = "T-0001"; reason = "known" } }
-    $mg = @(); if ($Merges -gt 0) { $mg = @(1..$Merges | ForEach-Object { [pscustomobject]@{ sha = ("" + $_) } }) }
-    return [pscustomobject]@{ repo = "Own/Rep"; tip = "0123456789abcdef0123456789abcdef01234567"; lastTip = "x"; merges = $mg; guards = [pscustomobject]@{ state = $Guards; text = ""; sha = $GuardSha }
+    return [pscustomobject]@{ repo = "Own/Rep"; tip = "0123456789abcdef0123456789abcdef01234567"; lastTip = $LastTip; merges = @(); uncheckedMerges = $Unchecked; acceptedDropped = $Dropped; seededAt = "2026-11-30"; guards = [pscustomobject]@{ state = $Guards; text = "" }
         suiteCount = $Run; unrunCount = $Unrun; incomplete = $Incomplete; culprits = @($Culprits); notes = @(); skipReasons = @{}; pending = @(); acceptedReds = $acc; baselineSet = $false
-        compare = [pscustomobject]@{ newlyRed = @($Newly); stillRed = @($Still); newRed = @($NewRed); fixed = @(); unrun = @(); hung = @($Hung); skipped = @($Skipped); selfSkipped = @($SelfSkipped); skipWasRed = @($SkipWasRed) } }
+        compare = [pscustomobject]@{ newlyRed = @($Newly); stillRed = @($Still); newRed = @($NewRed); fixed = @(); unrun = @(); hung = @($Hung); skipped = @($Skipped); selfSkipped = @($SelfSkipped); skipWasRed = @($SkipWasRed); skipWasGreen = @($SkipWasGreen); skippedWasRed = @($SkippedWasRed) } }
 }
 $stRep = "2026-12-02.txt"
 $s = Get-HordeNightlyCommitStatus -Row (StRow -Still @("a", "b", "c") -Accepted @("a", "b", "c")) -ReportName $stRep
@@ -99,6 +98,29 @@ $ac2 = Get-HordeNightlyAcceptance -Stored @{ "a" = $ac.accepted["a"] } -Compare 
 Check ($ac2.baselineSet -eq $false -and @($ac2.accepted.Keys).Count -eq 1 -and -not $ac2.accepted.ContainsKey("b")) "a field already there is never seeded again, and tonight's other still-red unit is not added"
 $ac3 = Get-HordeNightlyAcceptance -Stored @{} -Compare $cmpB -Date "2026-12-03"
 Check ($ac3.baselineSet -eq $false -and @($ac3.accepted.Keys).Count -eq 0) "an empty field is still a field: nothing is seeded"
+# 3. THE SEED HAPPENS ONCE PER REPO (review 2). A marker beside state.json says it did; a set that is missing AFTERWARDS (a hand edit, an older writer) is
+# EMPTY, said in the report, and never seeded again: re-seeding would accept every red of the day as known.
+$acD = Get-HordeNightlyAcceptance -Stored $null -Compare $cmpB -Date "2026-12-03" -SeededAt "2026-12-02"
+Check ($acD.baselineSet -eq $false -and $acD.dropped -eq $true -and @($acD.accepted.Keys).Count -eq 0) "a missing set after the seed is EMPTY, flagged dropped, and not seeded again"
+$acN = Get-HordeNightlyAcceptance -Stored $null -Compare $cmpB -Date "2026-12-03" -SeededAt ""
+Check ($acN.baselineSet -eq $true -and $acN.dropped -eq $false) "no marker and no set: the seed is owed"
+$acP = Get-HordeNightlyAcceptance -Stored @{ "a" = $ac.accepted["a"] } -Compare $cmpB -Date "2026-12-03" -SeededAt "2026-12-02"
+Check ($acP.baselineSet -eq $false -and $acP.dropped -eq $false -and @($acP.accepted.Keys).Count -eq 1) "a set that is there is used as it is"
+$mkDir = Join-Path ([System.IO.Path]::GetTempPath()) ("horde-marker-" + [guid]::NewGuid().ToString("N"))
+try {
+    [void][System.IO.Directory]::CreateDirectory($mkDir)
+    $mkState = Join-Path $mkDir "state.json"
+    Check ((Read-HordeNightlySeedMarker -StatePath $mkState) -ceq "") "no marker: not seeded"
+    Write-HordeNightlySeedMarker -StatePath $mkState -Date "2026-12-02"
+    Check ((Read-HordeNightlySeedMarker -StatePath $mkState) -ceq "2026-12-02") "the marker says when the seed was made"
+    Write-HordeNightlySeedMarker -StatePath $mkState -Date "2026-12-09"
+    Check ((Read-HordeNightlySeedMarker -StatePath $mkState) -ceq "2026-12-02") "a second write never moves it: the seed happened once"
+    [System.IO.File]::WriteAllText($mkState + ".seeded", "  `r`n")
+    Check ((Read-HordeNightlySeedMarker -StatePath $mkState) -cne "") "a marker that is there but empty still counts as seeded"
+    Check (-not (Test-Path -LiteralPath ($mkState + ".seeded.tmp"))) "and no half-written marker is left"
+} finally { Remove-Item -LiteralPath $mkDir -Recurse -Force -ErrorAction SilentlyContinue }
+$rptD = New-HordeNightlyReport -Date "2026-12-03" -Repos @((StRow -Dropped $true -Still @("a"))) -StatusLines @()
+Check ($rptD -like "*accepted-reds set is missing*seeded on 2026-11-30*EMPTY*never seeded again*") ("the report says a dropped set was treated as empty (" + (@($rptD -split "`n" | Where-Object { $_ -like "*accepted*" }) -join " | ") + ")")
 $stBase = @{ lastTip = "a"; units = @{ "a" = "red"; "b" = "red" }; pending = @() }
 $nB = SimNight -State $stBase -Verdicts @{ "a" = "red"; "b" = "red"; "c" = "green" }
 Check ($nB.status.state -ceq "success" -and $nB.accepted.baselineSet -eq $true) "the first night after deploy: the still-red units are the baseline and the status is success"
@@ -125,31 +147,37 @@ Check ((Try-Status -Row $r -Name $stRep).state -ceq "error") "an unrun count tha
 $r = StRow -Newly @("u"); $r.PSObject.Properties.Remove("guards")
 Check ((Try-Status -Row $r -Name $stRep).state -ceq "failure") "a malformed row that also has a newly red unit is still a failure: the red is the news"
 
-# 4. Guards: nothing owed with merges in the range is an anomaly, and a sha the guards ran on must be the tip.
-$s = Get-HordeNightlyCommitStatus -Row (StRow -Guards "nothing owed" -Merges 3) -ReportName $stRep
-Check ($s.state -ceq "error" -and $s.description -like "*owed nothing*3 merges*") ("guards say nothing owed but 3 merges came in: error (" + $s.state + ", " + $s.description + ")")
-Check ((Get-HordeNightlyCommitStatus -Row (StRow -Guards "nothing owed" -Merges 0) -ReportName $stRep).state -ceq "success") "nothing owed and no merges in the range: success"
-$r = StRow -Guards "nothing owed"; $r.PSObject.Properties.Remove("merges")
-Check ((Get-HordeNightlyCommitStatus -Row $r -ReportName $stRep).state -ceq "error") "nothing owed and the merge range unknown: error"
-Check ((Get-HordeNightlyCommitStatus -Row (StRow -GuardSha "ffffffffffffffffffffffffffffffffffffffff") -ReportName $stRep).state -ceq "error") "guards that name another sha than the tip: error"
-Check ((Get-HordeNightlyCommitStatus -Row (StRow -GuardSha "01234567") -ReportName $stRep).state -ceq "success") "guards that name the tip (a prefix of it): success"
-Check ((Get-HordeNightlyCommitStatus -Row (StRow -Newly @("u") -GuardSha "ffffffff") -ReportName $stRep).state -ceq "failure") "a red unit still beats a guard sha error"
+# 5. Guards: "nothing owed" is only rightly nothing when every merge of the night's range is in the guards-checked record. The guards are per merge,
+# not per tip: a guard run by day at idle clears the merges it covered (so those are fine), a merge nobody checked is not, and a range that is
+# not known (lastTip blanked: the first night or a rewritten history) cannot be vouched for.
+$s = Get-HordeNightlyCommitStatus -Row (StRow -Guards "nothing owed" -Unchecked 3) -ReportName $stRep
+Check ($s.state -ceq "error" -and $s.description -like "*owed nothing*3 merges unchecked*") ("guards say nothing owed but 3 merges are in no checked record: error (" + $s.state + ", " + $s.description + ")")
+Check ((Get-HordeNightlyCommitStatus -Row (StRow -Guards "nothing owed" -Unchecked 0) -ReportName $stRep).state -ceq "success") "nothing owed and every merge of the range checked (a day run cleared them): success"
+$s = Get-HordeNightlyCommitStatus -Row (StRow -Guards "nothing owed" -LastTip "") -ReportName $stRep
+Check ($s.state -ceq "error" -and $s.description -like "*merge range unknown*") ("nothing owed with no last tip, so no known range: error (" + $s.description + ")")
+$r = StRow -Guards "nothing owed"; $r.PSObject.Properties.Remove("uncheckedMerges")
+Check ((Try-Status -Row $r -Name $stRep).state -ceq "error") "nothing owed and the unchecked count not known: error"
+$r = StRow -Guards "nothing owed"; $r.uncheckedMerges = $null
+Check ((Try-Status -Row $r -Name $stRep).state -ceq "error") "an unchecked count that is null: error"
+Check ((Get-HordeNightlyCommitStatus -Row (StRow -Guards "green" -Unchecked 3 -LastTip "") -ReportName $stRep).state -ceq "success") "guards that ran and are green are not judged by the checked record"
+Check ((Get-HordeNightlyCommitStatus -Row (StRow -Guards "nothing owed" -Unchecked 3 -Newly @("u")) -ReportName $stRep).state -ceq "failure") "a red unit still beats the nothing-owed error"
+$cs5 = Read-HordeNightlyCheckedShas -Text ('{"repo":"y/h","mergeSha":"' + ("a" * 40) + '","result":"green"}' + "`n" + 'not json' + "`n" + '{"repo":"y/h","mergeSha":"zz"}' + "`n" + '{"repo":"y/h","mergeSha":"' + ("b" * 40) + '","result":"given-up"}')
+Check ($cs5.ContainsKey("a" * 40) -and $cs5.ContainsKey("b" * 40) -and $cs5.Count -eq 2) "the checked record: a line with a mergeSha clears that merge whatever its result says, a damaged line or a bad sha clears nothing"
+Check ((Get-HordeNightlyUncheckedMergeCount -Merges @([pscustomobject]@{ sha = ("a" * 40) }, [pscustomobject]@{ sha = ("c" * 40) }, [pscustomobject]@{ sha = ("b" * 40) }) -Checked $cs5) -eq 1) "unchecked merges are those of the range with no entry in the record"
+Check ((Get-HordeNightlyUncheckedMergeCount -Merges @() -Checked $cs5) -eq 0) "no merge in the range: none unchecked"
+Check ((Get-HordeNightlyUncheckedMergeCount -Merges @([pscustomobject]@{ sha = ("A" * 40) }) -Checked $cs5) -eq 1) "a sha is compared exactly, not by case"
 $a = Get-HordeNightlyGuardsAnswer -ProcessExit 0 -Lines @('{"exit":0,"walkStopped":0,"date":"2026-12-02","repos":[]}')
 Check ($a.code -eq 0 -and $a.state -ceq "nothing owed") ("the wrapper's answer for no repos owed is its own state (" + $a.state + ")")
 $a = Get-HordeNightlyGuardsAnswer -ProcessExit 0 -Lines @('{"exit":0,"walkStopped":0,"date":"2026-12-02","repos":[{"repo":"yedpool/horde","status":"green","merges":3,"checked":3,"skipped":[],"reds":[],"report":"x","why":""}]}')
 Check ($a.code -eq 0 -and $a.state -ceq "green") "a repo checked and green stays green"
 $a = Get-HordeNightlyGuardsAnswer -ProcessExit 0 -Lines @('{"exit":0}')
 Check ($a.state -ceq "green") "a line with no repos field is not read as nothing owed"
-$a = Get-HordeNightlyGuardsAnswer -ProcessExit 0 -Lines @('{"exit":0,"repos":[{"repo":"yedpool/horde","status":"green","sha":"0123456789abcdef0123456789abcdef01234567"}]}')
-Check ($a.sha -ceq "0123456789abcdef0123456789abcdef01234567") "a sha the answer names is carried"
 $g = Get-HordeNightlyGuardsOutputState -Code 0 -Output "stand-in horde`nguards-wrap: nothing owed"
 Check ($g.state -ceq "nothing owed") "the wrapper's last line nothing owed gives that state"
 $g = Get-HordeNightlyGuardsOutputState -Code 0 -Output "guards-wrap: green"
 Check ($g.state -ceq "green") "its last line green gives green"
 $g = Get-HordeNightlyGuardsOutputState -Code 0 -Output "something nothing owed in a report line`nguards-wrap: green"
 Check ($g.state -ceq "green") "a report line that says nothing owed is not the wrapper's state line"
-$g = Get-HordeNightlyGuardsOutputState -Code 0 -Output "guards-wrap: ran-on 0123456789abcdef`nguards-wrap: green"
-Check ($g.sha -ceq "0123456789abcdef") "a ran-on line names the sha"
 $g = Get-HordeNightlyGuardsOutputState -Code 1 -Output "guards-wrap: nothing owed"
 Check ($g.state -ceq "RED") "an exit of 1 is red whatever the text says"
 
@@ -161,9 +189,9 @@ $g = Get-HordeNightlyGuardsOutputState -Code 0 -Output "guards-wrap: nothing owe
 Check ($g.state -ceq "nothing owed") "the wrapper's own state line is found whatever follows it"
 $covRow = StRow -Guards "nothing owed"
 Check (@(Get-HordeNightlyCoverageFindings -Repos @($covRow) -FloorPercent 90).Count -eq 0) "the coverage floor does not read nothing owed as guards that did not run"
-$hl = Get-HordeNightlyHeadlineStatus -Repos @((StRow -Guards "nothing owed" -Merges 2)) -CoverageFloorPercent 0
-Check ($hl -like "INCOMPLETE*guards could not run or did not run*") ("the report headline calls nothing owed with merges in the range incomplete (" + $hl + ")")
-$hl = Get-HordeNightlyHeadlineStatus -Repos @((StRow -Guards "nothing owed" -Merges 0)) -CoverageFloorPercent 0
+$hl = Get-HordeNightlyHeadlineStatus -Repos @((StRow -Guards "nothing owed" -Unchecked 2)) -CoverageFloorPercent 0
+Check ($hl -like "INCOMPLETE*guards could not run or did not run*") ("the report headline calls nothing owed with unchecked merges incomplete (" + $hl + ")")
+$hl = Get-HordeNightlyHeadlineStatus -Repos @((StRow -Guards "nothing owed" -Unchecked 0)) -CoverageFloorPercent 0
 Check ($hl -like "COMPLETE*") ("and nothing owed with no merge in the range complete (" + $hl + ")")
 $st1 = @{ lastTip = "a"; units = @{ "a|ps51" = "red"; "g|ps51" = "green" }; pending = @(); acceptedReds = @{ "s|ps51" = [pscustomobject]@{ by = "seed"; at = "2026-12-01"; task = ""; reason = "first night baseline" } } }
 $okAt = "2026-12-03T14:05:00Z"
@@ -173,14 +201,32 @@ Check (-not (Add-HordeNightlyAcceptedRed -State $st1 -Unit "a|ps51" -Task "T-056
 Check (-not (Add-HordeNightlyAcceptedRed -State $st1 -Unit "a|ps51" -Task "T-1" -By "U" -Reason "known" -At $okAt).ok) "a task that is not T-NNNN is refused"
 Check (-not (Add-HordeNightlyAcceptedRed -State $st1 -Unit "a|ps51" -Task "T-0562" -By "U" -Reason "" -At $okAt).ok) "an empty reason is refused"
 Check (-not (Add-HordeNightlyAcceptedRed -State $st1 -Unit "g|ps51" -Task "T-0562" -By "U" -Reason "known" -At $okAt).ok) "a green unit is refused"
+$longId = "pytest-node|tests/test_" + ("x" * 400) + ".py::test_caf" + [string][char]0xE9
+$st2 = @{ lastTip = "a"; units = @{ $longId = "red"; "Node|MixedCase" = "red" }; pending = @(); acceptedReds = @{} }
+$arL = Add-HordeNightlyAcceptedRed -State $st2 -Unit $longId -Task "T-0562" -By "U" -Reason "known" -At $okAt
+Check ($arL.ok -and $arL.state.acceptedReds.ContainsKey($longId)) "a pytest node id of over 300 characters and with a non-ASCII letter is accepted: any exact key of the saved verdicts"
+$arC = Add-HordeNightlyAcceptedRed -State $st2 -Unit "node|mixedcase" -Task "T-0562" -By "U" -Reason "known" -At $okAt
+Check (-not $arC.ok -and $arC.why -like "*differs only in case*Node|MixedCase*") ("an id that differs only in case is refused, and the message names the exact one (" + $arC.why + ")")
+$arE = Add-HordeNightlyAcceptedRed -State $st2 -Unit "Node|MixedCase" -Task "T-0562" -By "U" -Reason "known" -At $okAt
+Check ($arE.ok -and @($arE.state.acceptedReds.Keys | Where-Object { $_ -ceq "Node|MixedCase" }).Count -eq 1) "the exact id is accepted and stored with the casing of the saved verdicts"
+Check (-not (Add-HordeNightlyAcceptedRed -State $st2 -Unit "" -Task "T-0562" -By "U" -Reason "known" -At $okAt).ok) "an empty unit id is refused"
 
-# 6. A unit that skipped itself tonight but was red last night: its red is unverified, so error. Self-skips are counted.
-$cs = Compare-HordeNightlyVerdicts -Now @{ "a" = "skip"; "b" = "skip"; "c" = "green" } -Last @{ "a" = "red"; "b" = "green"; "c" = "green" }
-Check (@($cs.selfSkipped).Count -eq 2 -and @($cs.skipWasRed).Count -eq 1 -and @($cs.skipWasRed)[0] -ceq "a") "the compare lists the self-skipped units and the ones that were red last night"
+# 1 and 2. A unit that did not give a verdict tonight but had one: its red or green is unverified, so the night is an error. A self-skip (exit 3) is not a unit
+# that ran, so it is not in the run count either; one that skipped itself both nights (a rule-9 ps51-only suite under pwsh 7) is fine, and counted.
+$cs = Compare-HordeNightlyVerdicts -Now @{ "a" = "skip"; "b" = "skip"; "c" = "green"; "d" = "skip"; "e" = "skipped"; "f" = "skipped"; "g" = "skipped" } -Last @{ "a" = "red"; "b" = "green"; "c" = "green"; "d" = "skip"; "e" = "red"; "f" = "green"; "g" = "skip" }
+Check (@($cs.selfSkipped).Count -eq 3 -and @($cs.skipWasRed).Count -eq 1 -and @($cs.skipWasRed)[0] -ceq "a" -and @($cs.skipWasGreen).Count -eq 1 -and @($cs.skipWasGreen)[0] -ceq "b") "the compare lists the self-skipped units and which were red or green last night"
+Check (@($cs.skipped).Count -eq 3 -and @($cs.skippedWasRed).Count -eq 1 -and @($cs.skippedWasRed)[0] -ceq "e") "and the units skipped for a need, and which of them were red last night"
+Check ((Get-HordeNightlyRunCount -Verdicts @{ "a" = "green"; "b" = "red"; "c" = "skip"; "d" = "skipped"; "e" = "unrun"; "f" = "skip" }) -eq 2) "a self-skip is not a unit that ran: the run count is the green and the red only"
 $s = Get-HordeNightlyCommitStatus -Row (StRow -SelfSkipped @("a") -SkipWasRed @("a")) -ReportName $stRep
 Check ($s.state -ceq "error" -and $s.description -like "*1 self-skipped*") ("a self-skipped unit that was red last night: error, counted (" + $s.state + ", " + $s.description + ")")
-$s = Get-HordeNightlyCommitStatus -Row (StRow -SelfSkipped @("b", "c")) -ReportName $stRep
-Check ($s.state -ceq "success" -and $s.description -like "*2 self-skipped*") ("self-skipped units that were not red: success, counted (" + $s.description + ")")
+$s = Get-HordeNightlyCommitStatus -Row (StRow -SelfSkipped @("b") -SkipWasGreen @("b")) -ReportName $stRep
+Check ($s.state -ceq "error" -and $s.description -like "*1 self-skipped*" -and $s.description -like "*lost*") ("a self-skipped unit that was green last night: error too, it ran then and does not now (" + $s.description + ")")
+$s = Get-HordeNightlyCommitStatus -Row (StRow -SelfSkipped @("c", "d")) -ReportName $stRep
+Check ($s.state -ceq "success" -and $s.description -like "*2 self-skipped*") ("units that skipped themselves both nights: success, counted (" + $s.description + ")")
+$s = Get-HordeNightlyCommitStatus -Row (StRow -Skipped @("e") -SkippedWasRed @("e")) -ReportName $stRep
+Check ($s.state -ceq "error" -and $s.description -like "*skipped for a need*red*") ("a unit skipped for a missing need that was red last night: error, its stored red rides on unverified (" + $s.description + ")")
+$s = Get-HordeNightlyCommitStatus -Row (StRow -Skipped @("e", "f") -SkippedWasRed @()) -ReportName $stRep
+Check ($s.state -ceq "success") "units skipped for a need that were not red: success"
 
 # 8. The description: the report name is always kept, the counts are what is cut.
 $many = StRow -Newly (1..9 | ForEach-Object { "u" + $_ }) -Still (1..400 | ForEach-Object { "s" + $_ }) -Run 123456789 -Unrun 987654321 -Incomplete "x" -Hung @("h") -Guards "RED" -SelfSkipped @("q") -SkipWasRed @("q") -Merges 5
@@ -380,6 +426,17 @@ try {
         Check ($l2 -like "*NOT posted*" -and $l2 -like "*422*" -and $l2 -notlike ("*" + $stPlant + "*") -and $l2 -notlike "*Bearer*") ("a 4xx is a NOT posted line with its status and no token (" + $l2 + ")")
         Check ($l3 -like "*NOT posted*" -and $l3 -like "*500*" -and $l3 -notlike ("*" + $stPlant + "*") -and $l3 -notlike "*Bearer*") ("a 5xx is a NOT posted line with its status and no token (" + $l3 + ")")
         $stSrv.Close(); $stSrv = $null
+        # 8. A host that accepts the connection and never answers: the post gives up at its timeout, it does not wait for the box's own limit.
+        $hang = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+        $hang.Start(); $hangPort = $hang.LocalEndpoint.Port
+        $hangAccept = $hang.AcceptTcpClientAsync()
+        $clock = [System.Diagnostics.Stopwatch]::StartNew()
+        $l6 = Send-HordeNightlyCommitStatus -Repo "Own/Rep" -Sha $sha40 -State "success" -Description "hang" -Token $stPlant -ApiBase ("http://127.0.0.1:" + $hangPort) -TimeoutSeconds 1
+        $clock.Stop()
+        try { if ($hangAccept.IsCompleted) { $hangAccept.Result.Close() } } catch { }
+        $hang.Stop()
+        Check ($l6 -like "*NOT posted*" -and $l6 -notlike ("*" + $stPlant + "*") -and $l6 -notlike "*Bearer*") ("a host that never answers is a NOT posted line with no token (" + $l6 + ")")
+        Check ($clock.Elapsed.TotalSeconds -lt 10) ("and the post gave up near its 1 second timeout, not at the box's own limit (" + [int]$clock.Elapsed.TotalSeconds + " s)")
         $l4 = Send-HordeNightlyCommitStatus -Repo "Own/Rep" -Sha $sha40 -State "success" -Description "closed" -Token $stPlant -ApiBase $base
         Check ($l4 -like "*NOT posted*" -and $l4 -notlike ("*" + $stPlant + "*") -and $l4 -notlike "*Bearer*") ("a connection that is refused is a NOT posted line with no token (" + $l4 + ")")
     }
@@ -414,6 +471,12 @@ try {
     $before = [System.IO.File]::ReadAllText($sp)
     $r = Run-Accept -More $good
     Check ($r.code -ne 0 -and $r.out -like "*already accepted*" -and [System.IO.File]::ReadAllText($sp) -ceq $before) "a unit already accepted is refused and the file is untouched"
+    Write-AcceptState -Units ('"a|ps51": "red", "g|ps51": "green", "Node|MixedCase": "red", "pytest-node|' + ("x" * 400) + '": "red"')
+    $r = Run-Accept -More @("-Repo", "Own/Rep", "-Unit", ("pytest-node|" + ("x" * 400)), "-Task", "T-0562", "-By", "U", "-Reason", "a long node id")
+    Check ($r.code -eq 0) ("the real command accepts a unit id of over 300 characters (" + $r.code + ": " + $r.out + ")")
+    $r = Run-Accept -More @("-Repo", "Own/Rep", "-Unit", "node|mixedcase", "-Task", "T-0562", "-By", "U", "-Reason", "wrong case")
+    Check ($r.code -ne 0 -and $r.out -like "*differs only in case*") ("and refuses an id that differs only in case, naming the exact one (" + $r.out + ")")
+    Write-AcceptState
     $refusals = @(
         @("a missing task", @("-Repo", "Own/Rep", "-Unit", "a|ps51", "-By", "U", "-Reason", "r")),
         @("a malformed task", @("-Repo", "Own/Rep", "-Unit", "a|ps51", "-Task", "T-12", "-By", "U", "-Reason", "r")),

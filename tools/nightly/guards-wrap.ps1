@@ -16,7 +16,5 @@ $answer = Get-HordeNightlyGuardsAnswer -ProcessExit $processExit -Lines @($lines
 # of this output cut to their last 700 characters, and the walkStopped field near the front of the long -Json line was cut away (round 3).
 $stopLine = Get-HordeNightlyGuardsStopLine -Lines @($lines | ForEach-Object { "" + $_ })
 if ($stopLine -ne "") { Write-Output ("guards-wrap: " + $stopLine) }
-# THE SHA the answer was run on, when it names one (T-0562): the net checks it against the tip it tested.
-if ($answer.PSObject.Properties["sha"] -and ("" + $answer.sha) -ne "") { Write-Output ("guards-wrap: ran-on " + $answer.sha) }
 Write-Output ("guards-wrap: " + $answer.state)
 exit $answer.code

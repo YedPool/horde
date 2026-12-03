@@ -29,20 +29,6 @@
         @{ Name = 'status-guards-not-run-is-success'
            Find = '-or $guardsBad -or $oddNothing'
            Replace = '-or $oddNothing' }
-        @{ Name = 'status-guards-owed-nothing-with-merges-is-success'
-           Find = '-or $oddNothing -or $shaOdd'
-           Replace = '-or $shaOdd' }
-        @{ Name = 'status-guards-sha-differs-is-success'
-           Find = '-or $shaOdd -or $skipRed -gt 0'
-           Replace = '-or $skipRed -gt 0' }
-        @{ Name = 'status-red-unit-self-skipped-is-success'
-           Find = '-or $skipRed -gt 0 -or $cover -gt 0) { $state = "error" }'
-           Replace = '-or $cover -gt 0) { $state = "error" }' }
-        @{ Name = 'status-coverage-floor-not-consulted'
-           Find = '-or $skipRed -gt 0 -or $cover -gt 0) { $state = "error" }'
-           Replace = '-or $skipRed -gt 0) { $state = "error" }'
-           Expect = 'survives'
-           Reason = 'a row the coverage floor names has nothing run, a unit unrun or no guards, and each of those is already an error on its own term, so this one is redundant on every row the net builds' }
         @{ Name = 'status-unaccepted-count-zero'
            Find = '$unaccepted = @($still | Where-Object { $known -cnotcontains ("" + $_) }).Count'
            Replace = '$unaccepted = 0' }
@@ -55,15 +41,6 @@
         @{ Name = 'status-self-skips-not-counted'
            Find = 'if ($selfSkipped -gt 0) { $parts += ("" + $selfSkipped + " self-skipped") }'
            Replace = '' }
-        @{ Name = 'status-guards-sha-must-be-whole'
-           Find = '$shaSame = ($tip -ne "" -and ($tip -like ($gsha + "*") -or $gsha -like ($tip + "*")))'
-           Replace = '$shaSame = ($tip -ceq $gsha)' }
-        @{ Name = 'status-nothing-owed-merge-count-ignored'
-           Find = '$oddNothing = ($nothingOwed -and $nMerges -ne 0)'
-           Replace = '$oddNothing = $false' }
-        @{ Name = 'status-nothing-owed-unknown-range-ok'
-           Find = '$nMerges = -1'
-           Replace = '$nMerges = 0' }
         @{ Name = 'row-acceptedreds-not-required'
            Find = 'foreach ($n in @("compare", "guards", "unrunCount", "suiteCount", "incomplete", "acceptedReds")) {'
            Replace = 'foreach ($n in @("compare", "guards", "unrunCount", "suiteCount", "incomplete")) {' }
@@ -114,9 +91,6 @@
         @{ Name = 'description-not-ascii'
            Find = '$name = ("" + $ReportName) -replace "[^\x20-\x7E]", "?"'
            Replace = '$name = ("" + $ReportName)' }
-        @{ Name = 'accepted-seed-never'
-           Find = 'if ($null -eq $Stored) {'
-           Replace = 'if ($false) {' }
         @{ Name = 'accepted-seed-takes-newly-red'
            Find = 'foreach ($u in @($Compare.stillRed)) { if ("" + $u -ne "") { $acc["" + $u] ='
            Replace = 'foreach ($u in (@($Compare.stillRed) + @($Compare.newlyRed))) { if ("" + $u -ne "") { $acc["" + $u] =' }
@@ -130,8 +104,8 @@
            Find = 'if ($Stored -is [System.Collections.IDictionary]) { foreach ($k in @($Stored.Keys)) { $acc["" + $k] = $Stored[$k] } }'
            Replace = 'if ($Stored -is [System.Collections.IDictionary]) { foreach ($k in @($Stored.Keys)) { $acc["" + $k] = $Stored[$k] }; foreach ($u in @($Compare.stillRed)) { if (-not $acc.ContainsKey("" + $u)) { $acc["" + $u] = [pscustomobject]@{ by = "auto"; at = $Date; task = ""; reason = "" } } } }' }
         @{ Name = 'accepted-present-set-reads-as-seeded'
-           Find = '    return [pscustomobject]@{ accepted = $acc; baselineSet = $false }'
-           Replace = '    return [pscustomobject]@{ accepted = $acc; baselineSet = $true }' }
+           Find = '    return [pscustomobject]@{ accepted = $acc; baselineSet = $false; dropped = $false }'
+           Replace = '    return [pscustomobject]@{ accepted = $acc; baselineSet = $true; dropped = $false }' }
         @{ Name = 'state-accepted-kept-when-green'
            Find = 'if ($units.ContainsKey($k) -and ("" + $units[$k]) -ceq "red") { $accNext[$k] = $src[$k] }'
            Replace = '$accNext[$k] = $src[$k]' }
@@ -141,11 +115,6 @@
         @{ Name = 'state-accepted-fallback-lost'
            Find = 'if ($null -eq $src -and $State.ContainsKey("acceptedReds")) { $src = $State.acceptedReds }'
            Replace = '' }
-        @{ Name = 'accept-unit-not-checked'
-           Find = 'if ("" + $Unit -eq "" -or $Unit.Length -gt 300 -or $Unit -notmatch ''^[\x20-\x7E]+$'') {'
-           Replace = 'if ($false) {'
-           Expect = 'survives'
-           Reason = 'a unit that is empty, too long or not plain text can never be a key of the saved verdicts, so the not-in-verdicts check refuses it anyway' }
         @{ Name = 'accept-task-not-checked'
            Find = 'if ("" + $Task -notmatch ''^T-\d{4,5}$'') {'
            Replace = 'if ($false) {' }
@@ -161,32 +130,18 @@
         @{ Name = 'accept-no-baseline-not-checked'
            Find = 'if ($null -eq $State.acceptedReds) {'
            Replace = 'if ($false) {' }
-        @{ Name = 'accept-unit-not-in-verdicts-not-checked'
-           Find = 'if (-not $State.units.ContainsKey($Unit)) {'
-           Replace = 'if ($false) {'
-           Expect = 'survives'
-           Reason = 'a unit that is not in the saved verdicts reads as an empty verdict, which the not-red check refuses with its own wording' }
-        @{ Name = 'accept-not-red-not-checked'
-           Find = 'if (("" + $State.units[$Unit]) -cne "red") {'
-           Replace = 'if ($false) {' }
-        @{ Name = 'accept-already-accepted-not-checked'
-           Find = 'if ($State.acceptedReds.ContainsKey($Unit)) {'
-           Replace = 'if ($false) {' }
         @{ Name = 'accept-keeps-no-record'
-           Find = '$acc[$Unit] = [pscustomobject]@{ by = $By; at = $At; task = $Task; reason = $why }'
-           Replace = '$acc[$Unit] = [pscustomobject]@{ by = ""; at = ""; task = ""; reason = "" }' }
+           Find = '$acc[$key] = [pscustomobject]@{ by = $By; at = $At; task = $Task; reason = $why }'
+           Replace = '$acc[$key] = [pscustomobject]@{ by = ""; at = ""; task = ""; reason = "" }' }
         @{ Name = 'compare-self-skip-not-listed'
-           Find = 'if ($v -ceq "skip") { $selfSkip += $u; if ($was -ceq "red") { $skipRed += $u }; continue }'
-           Replace = 'if ($v -ceq "skip") { if ($was -ceq "red") { $skipRed += $u }; continue }' }
+           Find = 'if ($v -ceq "skip") { $selfSkip += $u; if ($was -ceq "red") { $skipRed += $u } elseif ($was -ceq "green") { $skipGreen += $u }; continue }'
+           Replace = 'if ($v -ceq "skip") { if ($was -ceq "red") { $skipRed += $u } elseif ($was -ceq "green") { $skipGreen += $u }; continue }' }
         @{ Name = 'compare-self-skip-red-not-listed'
-           Find = 'if ($v -ceq "skip") { $selfSkip += $u; if ($was -ceq "red") { $skipRed += $u }; continue }'
-           Replace = 'if ($v -ceq "skip") { $selfSkip += $u; continue }' }
+           Find = 'if ($v -ceq "skip") { $selfSkip += $u; if ($was -ceq "red") { $skipRed += $u } elseif ($was -ceq "green") { $skipGreen += $u }; continue }'
+           Replace = 'if ($v -ceq "skip") { $selfSkip += $u; if ($was -ceq "green") { $skipGreen += $u }; continue }' }
         @{ Name = 'guards-nothing-owed-not-read'
-           Find = 'if ($rs.Count -eq 0) { $nothing = $true }'
+           Find = 'if ($o.PSObject.Properties["repos"] -and @($o.repos).Count -eq 0) { $nothing = $true }'
            Replace = '' }
-        @{ Name = 'guards-answer-sha-not-carried'
-           Find = 'text = $text; sha = $gsha }'
-           Replace = 'text = $text; sha = "" }' }
         @{ Name = 'guards-output-nothing-owed-not-read'
            Find = 'if ($stateLines.Count -gt 0 -and ("" + $stateLines[$stateLines.Count - 1]).Trim() -ceq "guards-wrap: nothing owed") { $state = "nothing owed" }'
            Replace = '' }
@@ -196,14 +151,11 @@
         @{ Name = 'guards-output-red-is-green'
            Find = 'elseif ($c -eq 1) { $state = "RED" }'
            Replace = 'elseif ($c -eq 1) { $state = "green" }' }
-        @{ Name = 'guards-output-ran-on-not-read'
-           Find = 'foreach ($l in $lines) { if ($l -match ''^guards-wrap: ran-on ([0-9a-fA-F]{7,64})\s*$'') { $sha = $Matches[1] } }'
-           Replace = '' }
         @{ Name = 'coverage-nothing-owed-reads-as-no-guards'
            Find = 'if ($gs -cne "green" -and $gs -cne "RED" -and $gs -cne "nothing owed" -and'
            Replace = 'if ($gs -cne "green" -and $gs -cne "RED" -and' }
         @{ Name = 'headline-nothing-owed-with-merges-clean'
-           Find = 'if ($nm -gt 0) { $gbad += $r.repo }'
+           Find = 'if ($lt -eq "" -or $null -eq $un -or [int]$un -ne 0) { $gbad += $r.repo }'
            Replace = '' }
         @{ Name = 'report-accepted-red-lists-everything'
            Find = 'if (-not $r.acceptedReds.ContainsKey("" + $u)) { continue }'
@@ -277,11 +229,6 @@
         @{ Name = 'sender-non-2xx-is-posted'
            Find = 'if ($code -lt 200 -or $code -ge 300) { throw ("HTTP " + $code + " " + $why) }'
            Replace = '' }
-        @{ Name = 'sender-timeout-ignored'
-           Find = '$req.Timeout = $TimeoutSeconds * 1000'
-           Replace = '$req.Timeout = 100000'
-           Expect = 'survives'
-           Reason = 'a timeout needs a host that never answers, a test of 30 seconds or more; the value is a plain product of the parameter' }
         @{ Name = 'sender-loopback-proxy-bypass'
            Find = 'if ($req.RequestUri.IsLoopback) { $req.Proxy = $null }'
            Replace = ''
@@ -299,5 +246,84 @@
         @{ Name = 'plan-baseline-lost-in-send'
            Find = '-ApiBase $ApiBase) + $i.baselineText)'
            Replace = '-ApiBase $ApiBase))' }
+        @{ Name = 'status-guards-owed-nothing-with-unchecked-merges-is-success'
+           Find = '-or $oddNothing -or $skipRed -gt 0'
+           Replace = '-or $skipRed -gt 0' }
+        @{ Name = 'status-red-unit-self-skipped-is-success'
+           Find = '-or $skipRed -gt 0 -or $skipGreen'
+           Replace = '-or $skipGreen' }
+        @{ Name = 'status-green-unit-self-skipped-is-success'
+           Find = '-or $skipGreen -gt 0 -or $skippedRed'
+           Replace = '-or $skippedRed' }
+        @{ Name = 'status-red-unit-skipped-for-a-need-is-success'
+           Find = '-or $skippedRed -gt 0 -or $cover -gt 0)'
+           Replace = '-or $cover -gt 0)' }
+        @{ Name = 'status-coverage-floor-not-consulted'
+           Find = '-or $skippedRed -gt 0 -or $cover -gt 0) { $state = "error" }'
+           Replace = '-or $skippedRed -gt 0) { $state = "error" }'
+           Expect = 'survives'
+           Reason = 'a row the coverage floor names has nothing run, a unit unrun or no guards, and each of those is already an error on its own term, so this one is redundant on every row the net builds' }
+        @{ Name = 'status-nothing-owed-range-ignored'
+           Find = '$oddNothing = ($nothingOwed -and ($lastTip -eq "" -or $unchecked -ne 0))'
+           Replace = '$oddNothing = ($nothingOwed -and $unchecked -ne 0)' }
+        @{ Name = 'status-nothing-owed-unchecked-ignored'
+           Find = '$oddNothing = ($nothingOwed -and ($lastTip -eq "" -or $unchecked -ne 0))'
+           Replace = '$oddNothing = ($nothingOwed -and $lastTip -eq "")' }
+        @{ Name = 'status-nothing-owed-unknown-count-ok'
+           Find = '$unchecked = -1'
+           Replace = '$unchecked = 0' }
+        @{ Name = 'run-count-counts-a-self-skip'
+           Find = '$v -cne "skipped" -and $v -cne "skip") { $n++ }'
+           Replace = '$v -cne "skipped") { $n++ }' }
+        @{ Name = 'compare-skipped-for-a-need-red-not-listed'
+           Find = 'if ($v -ceq "skipped") { $skipped += $u; if ($was -ceq "red") { $skippedRed += $u }; continue }'
+           Replace = 'if ($v -ceq "skipped") { $skipped += $u; continue }' }
+        @{ Name = 'compare-self-skip-green-not-listed'
+           Find = ' elseif ($was -ceq "green") { $skipGreen += $u }'
+           Replace = '' }
+        @{ Name = 'accepted-seed-never-after-marker'
+           Find = 'if ($null -eq $Stored -and "" + $SeededAt -ne "") {'
+           Replace = 'if ($false) {' }
+        @{ Name = 'accepted-seed-again-when-set-dropped'
+           Find = 'return [pscustomobject]@{ accepted = $acc; baselineSet = $false; dropped = $true }'
+           Replace = 'return [pscustomobject]@{ accepted = $acc; baselineSet = $false; dropped = $false }' }
+        @{ Name = 'marker-overwritten'
+           Find = 'if (Test-Path -LiteralPath $f) { return }'
+           Replace = '' }
+        @{ Name = 'marker-empty-is-not-seeded'
+           Find = 'if ($t -eq "") { return "unknown" }'
+           Replace = '' }
+        @{ Name = 'checked-sha-bad-line-counts'
+           Find = '-cmatch ''\A[0-9a-f]{40}\z'') { $set['
+           Replace = ') { $set[' }
+        @{ Name = 'checked-sha-case-folded'
+           Find = '$set = New-Object System.Collections.Hashtable([System.StringComparer]::Ordinal)'
+           Replace = '$set = @{}' }
+        @{ Name = 'unchecked-count-ignores-the-record'
+           Find = 'if ($null -ne $m -and -not $Checked.ContainsKey("" + $m.sha)) { $n++ }'
+           Replace = 'if ($null -ne $m) { $n++ }' }
+        @{ Name = 'report-dropped-set-not-said'
+           Find = 'if ($true -eq (Get-HordeNightlyRowField $r "acceptedDropped" $false)) {'
+           Replace = 'if ($false) {' }
+        @{ Name = 'accept-empty-unit-not-checked'
+           Find = 'if ("" + $Unit -eq "") { return (& $no "the unit id is missing") }'
+           Replace = ''
+           Expect = 'survives'
+           Reason = 'an empty id is no key of the saved verdicts, so the lookup that follows refuses it anyway' }
+        @{ Name = 'accept-case-insensitive-match'
+           Find = '$exact = @($State.units.Keys | Where-Object { $_ -ceq $Unit })'
+           Replace = '$exact = @($State.units.Keys | Where-Object { $_ -eq $Unit })' }
+        @{ Name = 'accept-case-hint-lost'
+           Find = 'if ($near.Count -gt 0) { return (& $no ("''" + $Unit + "'' differs only in case from the saved unit ''" + $near[0] + "'': give the exact id")) }'
+           Replace = '' }
+        @{ Name = 'accept-not-red-not-checked'
+           Find = 'if (("" + $State.units[$key]) -cne "red") {'
+           Replace = 'if ($false) {' }
+        @{ Name = 'accept-already-accepted-not-checked'
+           Find = 'if ($State.acceptedReds.ContainsKey($key)) {'
+           Replace = 'if ($false) {' }
+        @{ Name = 'sender-timeout-ignored'
+           Find = '$req.Timeout = $TimeoutSeconds * 1000'
+           Replace = '$req.Timeout = 20000' }
     )
 }

@@ -190,10 +190,11 @@ function Get-HordeNightlyRepoOrder {
 function Get-HordeNightlyRunCount {
     # How many units RAN: every verdict but unrun and skipped. A gate that exits 125, 127, 128 or 71 ran nothing, and on
     # the night of 2026-10-23 the report said "units run: 24" when all 24 had exited 125 (it counted every verdict). A
-    # unit SKIPPED because the night lacks what it needs (Get-HordeNightlySkipReason) never ran either.
+    # unit SKIPPED because the night lacks what it needs (Get-HordeNightlySkipReason) never ran either, and neither did one that skipped ITSELF
+    # (exit 3, "skip"): the commit status counts a night by what ran, so a skip must not stand in for a run (T-0562, review 2).
     param($Verdicts)
     $n = 0
-    foreach ($k in @($Verdicts.Keys)) { $v = "" + $Verdicts[$k]; if ($v -cne "unrun" -and $v -cne "skipped") { $n++ } }
+    foreach ($k in @($Verdicts.Keys)) { $v = "" + $Verdicts[$k]; if ($v -cne "unrun" -and $v -cne "skipped" -and $v -cne "skip") { $n++ } }
     return $n
 }
 
@@ -304,20 +305,20 @@ function Compare-HordeNightlyVerdicts {
     # at the tip) is a finding of its own: reported every night it hangs, never bisected. skipped (the night lacks what
     # the unit needs) is listed apart: never green, never fixed.
     param($Now, $Last)
-    $newly = @(); $still = @(); $new = @(); $fixed = @(); $unrun = @(); $hung = @(); $skipped = @(); $selfSkip = @(); $skipRed = @()
+    $newly = @(); $still = @(); $new = @(); $fixed = @(); $unrun = @(); $hung = @(); $skipped = @(); $selfSkip = @(); $skipRed = @(); $skipGreen = @(); $skippedRed = @()
     foreach ($u in (@($Now.Keys) | Sort-Object)) {
         $v = "" + $Now[$u]
         $was = ""; if ($Last.ContainsKey($u)) { $was = "" + $Last[$u] }
         if ($v -ceq "unrun") { $unrun += $u; continue }
-        if ($v -ceq "skipped") { $skipped += $u; continue }
+        if ($v -ceq "skipped") { $skipped += $u; if ($was -ceq "red") { $skippedRed += $u }; continue }
         # A unit that skipped ITSELF (exit 3) says nothing of the code; if it was red last night that red is unverified (T-0562: the status errors).
-        if ($v -ceq "skip") { $selfSkip += $u; if ($was -ceq "red") { $skipRed += $u }; continue }
+        if ($v -ceq "skip") { $selfSkip += $u; if ($was -ceq "red") { $skipRed += $u } elseif ($was -ceq "green") { $skipGreen += $u }; continue }
         if ($v -ceq "hung") { $hung += $u; continue }
         if ($v -ceq "red") {
             if ($was -ceq "green") { $newly += $u } elseif ($was -ceq "red") { $still += $u } else { $new += $u }
         } elseif ($v -ceq "green" -and $was -ceq "red") { $fixed += $u }
     }
-    return [pscustomobject]@{ newlyRed = @($newly); stillRed = @($still); newRed = @($new); fixed = @($fixed); unrun = @($unrun); hung = @($hung); skipped = @($skipped); selfSkipped = @($selfSkip); skipWasRed = @($skipRed) }
+    return [pscustomobject]@{ newlyRed = @($newly); stillRed = @($still); newRed = @($new); fixed = @($fixed); unrun = @($unrun); hung = @($hung); skipped = @($skipped); selfSkipped = @($selfSkip); skipWasRed = @($skipRed); skipWasGreen = @($skipGreen); skippedWasRed = @($skippedRed) }
 }
 
 function Find-HordeNightlyCulprit {
@@ -409,15 +410,12 @@ function Get-HordeNightlyGuardsAnswer {
     $e = $o.exit
     if ($e -isnot [int] -and $e -isnot [long]) { return [pscustomobject]@{ code = 2; state = "could not run"; text = ("the -Json exit field is not a number: " + $text) } }
     if ($e -eq 0) {
-        # NOTHING OWED (T-0562): the -Json line has a repos list and it is empty. A line with no repos field (older shapes) stays plain green. The sha
-        # the answer was run on, when a repo entry names one (sha, tip or base), is carried so the status can check it against the tip.
-        $nothing = $false; $gsha = ""
-        if ($o.PSObject.Properties["repos"]) {
-            $rs = @($o.repos)
-            if ($rs.Count -eq 0) { $nothing = $true }
-            foreach ($rr in $rs) { if ($rr -is [pscustomobject]) { foreach ($n in @("sha", "tip", "base")) { if ($gsha -eq "" -and $rr.PSObject.Properties[$n] -and ("" + $rr.$n) -match '^[0-9a-fA-F]{7,64}$') { $gsha = "" + $rr.$n } } } }
-        }
-        return [pscustomobject]@{ code = 0; state = $(if ($nothing) { "nothing owed" } else { "green" }); text = $text; sha = $gsha }
+        # NOTHING OWED (T-0562): the -Json line has a repos list and it is empty. A line with no repos field (older shapes) stays plain green. The
+        # guards are per MERGE, not per tip: this answer names no sha, so what "nothing owed" is worth is judged against the checked record (core
+        # Get-HordeNightlyCommitStatus), not here.
+        $nothing = $false
+        if ($o.PSObject.Properties["repos"] -and @($o.repos).Count -eq 0) { $nothing = $true }
+        return [pscustomobject]@{ code = 0; state = $(if ($nothing) { "nothing owed" } else { "green" }); text = $text }
     }
     if ($e -eq 1) { return [pscustomobject]@{ code = 1; state = "RED"; text = $text } }
     if ($e -eq 2) { return [pscustomobject]@{ code = 2; state = "could not run"; text = $text } }
@@ -654,9 +652,10 @@ function Get-HordeNightlyHeadlineStatus {
         $gs = "" + $r.guards.state
         if ($gs -ceq "RED") { $gred += $r.repo }
         elseif ($gs -ceq "nothing owed") {
-            # Merges came into the repo but the guards owed nothing: horde merges all go through `horde merge`, so that is an anomaly (T-0562).
-            $nm = @(@(Get-HordeNightlyRowField $r "merges" @()) | Where-Object { $null -ne $_ }).Count
-            if ($nm -gt 0) { $gbad += $r.repo }
+            # Guards owed nothing: rightly so only when the range is known and every merge in it is in the checked record (T-0562).
+            $lt = "" + (Get-HordeNightlyRowField $r "lastTip" "")
+            $un = Get-HordeNightlyRowField $r "uncheckedMerges" $null
+            if ($lt -eq "" -or $null -eq $un -or [int]$un -ne 0) { $gbad += $r.repo }
         }
         elseif ($gs -cne "green" -and $gs -notlike "no repo-wide guard*") { $gbad += $r.repo }
     }
@@ -748,6 +747,9 @@ function New-HordeNightlyReport {
         foreach ($f in @(Get-HordeNightlyFindingLines -Row $r)) { $lines += ("  " + $f) }
         foreach ($u in @($c.stillRed | Select-Object -First 15)) { $lines += ("  still red: " + $u) }
         if (@($c.stillRed).Count -gt 15) { $lines += ("  still red: and " + (@($c.stillRed).Count - 15) + " more") }
+        if ($true -eq (Get-HordeNightlyRowField $r "acceptedDropped" $false)) {
+            $lines += ("  ACCEPTED REDS: the accepted-reds set is missing (seeded on " + (Get-HordeNightlyRowField $r "seededAt" "an unknown date") + "): treated as EMPTY and never seeded again, so every still-red unit counts against the status until it is accepted by hand")
+        }
         if ($r.PSObject.Properties["acceptedReds"] -and $r.acceptedReds -is [System.Collections.IDictionary]) {
             $shown = 0
             foreach ($u in @($c.stillRed)) {
@@ -772,7 +774,8 @@ function New-HordeNightlyReport {
 # the sender injected so no suite ever reaches GitHub). tools/NightlyNet.ps1 decides WHEN: only a night that wrote its
 # report, never a refused, busy or failed one, never -Plan.
 #   success  the repo's night ran complete (something ran, no incomplete note, no unit unrun, nothing hung, guards green
-#            or none, nothing owed only when no merge came in, no guard sha but the tip's, no red unit self-skipped) and NO
+#            or none, "nothing owed" only when every merge of a known range is in the checked record, no unit that had a
+#            verdict last night and gave none tonight: a self-skip or a skip for a missing need) and NO
 #            unit is newly red and every still-red unit is a KNOWN one (below). Units skipped because the night lacks their
 #            need do not count against it. A newly red the bisect calls flaky is a failure all the same.
 #   failure  any newly red unit, a red unit with no verdict last night (red now), a still-red unit nobody accepted, or
@@ -810,14 +813,62 @@ function Get-HordeNightlyAcceptance {
     # is ABSENT) and tonight's compare. Absent: the first night after the field came in, so the baseline is tonight's still-red
     # units (red tonight AND red last night), each recorded as by "seed" on -Date with the reason "first night baseline"; -baselineSet says so.
     # Present, even empty: NOTHING is added, here or anywhere but Add-HordeNightlyAcceptedRed. -> { accepted (hashtable); baselineSet }.
-    param($Stored, $Compare, [string]$Date = "")
+    param($Stored, $Compare, [string]$Date = "", [string]$SeededAt = "")
     $acc = @{}
+    if ($null -eq $Stored -and "" + $SeededAt -ne "") {
+        # THE SEED HAPPENS ONCE (review 2): the marker says it did, so a set that is missing now was DROPPED. It is empty, said in the report, never re-seeded.
+        return [pscustomobject]@{ accepted = $acc; baselineSet = $false; dropped = $true }
+    }
     if ($null -eq $Stored) {
         foreach ($u in @($Compare.stillRed)) { if ("" + $u -ne "") { $acc["" + $u] = [pscustomobject]@{ by = "seed"; at = $Date; task = ""; reason = "first night baseline" } } }
-        return [pscustomobject]@{ accepted = $acc; baselineSet = $true }
+        return [pscustomobject]@{ accepted = $acc; baselineSet = $true; dropped = $false }
     }
     if ($Stored -is [System.Collections.IDictionary]) { foreach ($k in @($Stored.Keys)) { $acc["" + $k] = $Stored[$k] } }
-    return [pscustomobject]@{ accepted = $acc; baselineSet = $false }
+    return [pscustomobject]@{ accepted = $acc; baselineSet = $false; dropped = $false }
+}
+
+function Read-HordeNightlySeedMarker {
+    # The date the accepted set was seeded, from the marker beside state.json (state.json.seeded), "" when it never was. A marker that is there but empty or
+    # unreadable still says the seed happened ("unknown"): the question is only whether to seed, and the answer then is no.
+    param([string]$StatePath)
+    $f = $StatePath + ".seeded"
+    if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { return "" }
+    try { $t = ("" + [System.IO.File]::ReadAllText($f)).Trim() } catch { return "unreadable" }
+    if ($t -eq "") { return "unknown" }
+    return $t
+}
+
+function Write-HordeNightlySeedMarker {
+    # Written on the first seed, with a temp file and a move; never moved or rewritten once it is there. It lives outside state.json on purpose: a writer that
+    # drops the accepted set from state.json cannot drop what says the seed was made.
+    param([string]$StatePath, [string]$Date)
+    $f = $StatePath + ".seeded"
+    if (Test-Path -LiteralPath $f) { return }
+    $tmp = $f + ".tmp"
+    [System.IO.File]::WriteAllText($tmp, $Date)
+    Move-Item -LiteralPath $tmp -Destination $f -Force
+}
+
+function Read-HordeNightlyCheckedShas {
+    # The mergeShas of guards-checked.jsonl's text, as an exact-case set (the same reading cli/Merge.ps1 Read-HordeMergeCheckedShas makes: a line with a
+    # 40 hex mergeSha clears that merge whatever its result says, a damaged line clears nothing).
+    param([string]$Text)
+    $set = New-Object System.Collections.Hashtable([System.StringComparer]::Ordinal)
+    foreach ($raw in @(("" + $Text) -split "\r?\n")) {
+        if ($raw.Trim() -eq "") { continue }
+        $e = $null
+        try { $e = ConvertFrom-HordeJson $raw } catch { continue }
+        if ($null -ne $e -and $e -is [pscustomobject] -and $e.PSObject.Properties["mergeSha"] -and ("" + $e.mergeSha) -cmatch '\A[0-9a-f]{40}\z') { $set["" + $e.mergeSha] = $true }
+    }
+    return $set
+}
+
+function Get-HordeNightlyUncheckedMergeCount {
+    # How many of the night's merges (each with a .sha) are in no checked record: those a guard run never covered.
+    param([object[]]$Merges, $Checked)
+    $n = 0
+    foreach ($m in @($Merges)) { if ($null -ne $m -and -not $Checked.ContainsKey("" + $m.sha)) { $n++ } }
+    return $n
 }
 
 function Add-HordeNightlyAcceptedRed {
@@ -827,7 +878,7 @@ function Add-HordeNightlyAcceptedRed {
     # a unit already in the set.
     param($State, [string]$Unit, [string]$Task, [string]$By, [string]$Reason, [string]$At)
     $no = { param($w) return [pscustomobject]@{ ok = $false; why = $w; state = $State } }
-    if ("" + $Unit -eq "" -or $Unit.Length -gt 300 -or $Unit -notmatch '^[\x20-\x7E]+$') { return (& $no "the unit id is missing or not plain ASCII text") }
+    if ("" + $Unit -eq "") { return (& $no "the unit id is missing") }
     if ("" + $Task -notmatch '^T-\d{4,5}$') { return (& $no "the task must be a task id like T-0562") }
     if ("" + $By -notmatch '^[A-Za-z][A-Za-z0-9_-]{0,15}$') { return (& $no "who (-By) must be a lane letter or name of up to 16 letters, digits, dash or underscore") }
     $why = ("" + $Reason).Trim()
@@ -835,12 +886,20 @@ function Add-HordeNightlyAcceptedRed {
     if ("" + $At -notmatch '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$') { return (& $no "the time must be UTC like 2026-12-03T14:05:00Z") }
     if ($null -eq $State -or -not ($State.units -is [System.Collections.IDictionary])) { return (& $no "the state has no unit verdicts") }
     if ($null -eq $State.acceptedReds) { return (& $no "the state has no baseline yet: the first night after the accepted set came in seeds it, and nothing is accepted before that") }
-    if (-not $State.units.ContainsKey($Unit)) { return (& $no ("'" + $Unit + "' is not in the last saved verdicts")) }
-    if (("" + $State.units[$Unit]) -cne "red") { return (& $no ("'" + $Unit + "' is not red in the last saved verdicts (it is " + $State.units[$Unit] + ")")) }
-    if ($State.acceptedReds.ContainsKey($Unit)) { return (& $no ("'" + $Unit + "' is already accepted (by " + $State.acceptedReds[$Unit].by + ")")) }
+    # ANY exact key of the saved verdicts (a pytest node id may be long or not ASCII), matched case-sensitively: the hashtables of the state ignore case, so
+    # the exact key is looked up by hand and stored as it is spelled there.
+    $exact = @($State.units.Keys | Where-Object { $_ -ceq $Unit })
+    if ($exact.Count -eq 0) {
+        $near = @($State.units.Keys | Where-Object { $_ -eq $Unit })
+        if ($near.Count -gt 0) { return (& $no ("'" + $Unit + "' differs only in case from the saved unit '" + $near[0] + "': give the exact id")) }
+        return (& $no ("'" + $Unit + "' is not in the last saved verdicts"))
+    }
+    $key = "" + $exact[0]
+    if (("" + $State.units[$key]) -cne "red") { return (& $no ("'" + $key + "' is not red in the last saved verdicts (it is " + $State.units[$key] + ")")) }
+    if ($State.acceptedReds.ContainsKey($key)) { return (& $no ("'" + $key + "' is already accepted (by " + $State.acceptedReds[$key].by + ")")) }
     $units = @{}; foreach ($k in @($State.units.Keys)) { $units[$k] = $State.units[$k] }
     $acc = @{}; foreach ($k in @($State.acceptedReds.Keys)) { $acc[$k] = $State.acceptedReds[$k] }
-    $acc[$Unit] = [pscustomobject]@{ by = $By; at = $At; task = $Task; reason = $why }
+    $acc[$key] = [pscustomobject]@{ by = $By; at = $At; task = $Task; reason = $why }
     $next = @{ lastTip = ("" + $State.lastTip); units = $units; pending = @($State.pending); acceptedReds = $acc }
     return [pscustomobject]@{ ok = $true; why = ""; state = $next }
 }
@@ -894,24 +953,21 @@ function Write-HordeNightlyStateFile {
 
 function Get-HordeNightlyGuardsOutputState {
     # What the net keeps of the guards wrapper (tools/nightly/guards-wrap.ps1): from the gate's exit code and the wrapper's own output.
-    # -> { state; sha }. 0 green or NOTHING OWED (the wrapper's last "guards-wrap:" line says which), 1 RED, 125 or 128 not run, else could not run.
-    # sha is the one a "guards-wrap: ran-on <sha>" line names, "" when the answer named none.
+    # -> { state }. 0 green or NOTHING OWED (the wrapper's last "guards-wrap:" line says which), 1 RED, 125 or 128 not run, else could not run.
     param($Code, [switch]$TimedOut, [string]$Output = "")
     $lines = @(("" + $Output) -split "`r?`n")
-    $sha = ""
-    foreach ($l in $lines) { if ($l -match '^guards-wrap: ran-on ([0-9a-fA-F]{7,64})\s*$') { $sha = $Matches[1] } }
     $state = "could not run"
     if (-not $TimedOut) {
         $c = $(if ($null -eq $Code -or "" + $Code -eq "") { -1 } else { [int]$Code })
         if ($c -eq 0) {
             $state = "green"
-            $stateLines = @($lines | Where-Object { $_ -like "guards-wrap: *" -and $_ -notlike "guards-wrap: ran-on *" -and $_ -notlike "guards-wrap: A GUARD WALK STOPPED*" })
+            $stateLines = @($lines | Where-Object { $_ -like "guards-wrap: *" -and $_ -notlike "guards-wrap: A GUARD WALK STOPPED*" })
             if ($stateLines.Count -gt 0 -and ("" + $stateLines[$stateLines.Count - 1]).Trim() -ceq "guards-wrap: nothing owed") { $state = "nothing owed" }
         }
         elseif ($c -eq 1) { $state = "RED" }
         elseif ($c -eq 125 -or $c -eq 128) { $state = "not run (no slot or no night)" }
     }
-    return [pscustomobject]@{ state = $state; sha = $sha }
+    return [pscustomobject]@{ state = $state }
 }
 
 function Get-HordeNightlyStatusRowProblem {
@@ -965,6 +1021,8 @@ function Get-HordeNightlyCommitStatus {
     $hung = & $count $c "hung"
     $selfSkipped = & $count $c "selfSkipped"
     $skipRed = & $count $c "skipWasRed"
+    $skipGreen = & $count $c "skipWasGreen"
+    $skippedRed = & $count $c "skippedWasRed"
     $unrun = [int]$Row.unrunCount
     $run = [int]$Row.suiteCount
     $incomplete = "" + $Row.incomplete
@@ -972,28 +1030,29 @@ function Get-HordeNightlyCommitStatus {
     $guardsRed = ($gs -ceq "RED")
     $nothingOwed = ($gs -ceq "nothing owed")
     $guardsBad = (-not $guardsRed -and -not $nothingOwed -and $gs -cne "green" -and $gs -notlike "no repo-wide guard*")
-    $nMerges = -1
-    if ($Row.PSObject.Properties["merges"]) { $nMerges = @(@($Row.merges) | Where-Object { $null -ne $_ }).Count }
-    $oddNothing = ($nothingOwed -and $nMerges -ne 0)
-    $gsha = ""; if ($Row.guards.PSObject.Properties["sha"]) { $gsha = ("" + $Row.guards.sha).Trim() }
-    $tip = "" + (Get-HordeNightlyRowField $Row "tip" "")
-    $shaSame = ($tip -ne "" -and ($tip -like ($gsha + "*") -or $gsha -like ($tip + "*")))
-    $shaOdd = ($gsha -ne "" -and -not $shaSame)
+    # NOTHING OWED is only rightly nothing when every merge of the night's range is in the checked record (a guard run by day at idle clears them),
+    # and the range is known at all: lastTip blanked (the first night, a rewritten history) means no range, so no vouching.
+    $lastTip = "" + (Get-HordeNightlyRowField $Row "lastTip" "")
+    $unchecked = -1
+    $uc = Get-HordeNightlyRowField $Row "uncheckedMerges" $null
+    $ucv = 0
+    if ($null -ne $uc -and [int]::TryParse(("" + $uc), [ref]$ucv)) { $unchecked = $ucv }
+    $oddNothing = ($nothingOwed -and ($lastTip -eq "" -or $unchecked -ne 0))
     $cover = @(Get-HordeNightlyCoverageFindings -Repos @($Row) -FloorPercent $CoverageFloorPercent).Count
     $state = "success"
     if ($newly -gt 0 -or $unaccepted -gt 0 -or $guardsRed) { $state = "failure" }
-    elseif ($run -le 0 -or $incomplete -ne "" -or $unrun -gt 0 -or $hung -gt 0 -or $guardsBad -or $oddNothing -or $shaOdd -or $skipRed -gt 0 -or $cover -gt 0) { $state = "error" }
+    elseif ($run -le 0 -or $incomplete -ne "" -or $unrun -gt 0 -or $hung -gt 0 -or $guardsBad -or $oddNothing -or $skipRed -gt 0 -or $skipGreen -gt 0 -or $skippedRed -gt 0 -or $cover -gt 0) { $state = "error" }
     $parts = @(("" + $run + " run"), ("" + $newly + " newly red"), ("" + $still.Count + " still red"))
     if ($unaccepted -gt 0) { $parts += ("" + $unaccepted + " unaccepted") }
     if ($selfSkipped -gt 0) { $parts += ("" + $selfSkipped + " self-skipped") }
-    if ($skipRed -gt 0) { $parts += ("" + $skipRed + " of them red last night") }
+    if ($skipRed + $skipGreen -gt 0) { $parts += ("" + ($skipRed + $skipGreen) + " lost their verdict") }
+    if ($skippedRed -gt 0) { $parts += ("" + $skippedRed + " skipped for a need, red last night") }
     if ($incomplete -ne "") { $parts += "incomplete" }
     if ($unrun -gt 0) { $parts += ("" + $unrun + " not run") }
     if ($hung -gt 0) { $parts += ("" + $hung + " hung") }
     if ($guardsRed) { $parts += "guards RED" }
     elseif ($guardsBad) { $parts += "guards not run" }
-    if ($oddNothing) { $parts += $(if ($nMerges -lt 0) { "guards owed nothing, merge range unknown" } else { "guards owed nothing for " + $nMerges + " merges" }) }
-    if ($shaOdd) { $parts += "guards ran on another sha" }
+    if ($oddNothing) { $parts += $(if ($lastTip -eq "") { "guards owed nothing, merge range unknown" } elseif ($unchecked -lt 0) { "guards owed nothing, checked record unknown" } else { "guards owed nothing, " + $unchecked + " merges unchecked" }) }
     if ($cover -gt 0 -and $run -gt 0) { $parts += "under the coverage floor" }
     return [pscustomobject]@{ state = $state; description = (Format-HordeNightlyStatusDescription -ReportName $ReportName -Parts $parts) }
 }
@@ -1026,7 +1085,6 @@ function Invoke-HordeNightlyStatusRequest {
     $req = [System.Net.HttpWebRequest]::Create($Uri)
     $req.Method = "POST"
     $req.Timeout = $TimeoutSeconds * 1000
-    $req.ReadWriteTimeout = $TimeoutSeconds * 1000
     $req.AllowAutoRedirect = $false
     $req.UserAgent = "" + $Headers["User-Agent"]
     $req.Accept = "" + $Headers["Accept"]

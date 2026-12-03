@@ -1,5 +1,5 @@
-# Mutations (part 2 of 3, split so each run fits the local gate) of tools/NightlyNet.ps1's commit-status stage (T-0562): when the night posts, that the report says what was decided and then what happened,
-# and that the state carries the accepted reds. Run:
+# Mutations (part 2 of 5, split so each run fits the local gate) of tools/NightlyNet.ps1's commit-status stage (T-0562): when the night posts, that the report
+# says what was decided and then what happened, that the state is saved before anything is posted, the seed marker and the checked record. Run:
 # powershell -File tools\Mutate.ps1 -Spec test\mutations\nightly-net-status-tool-2.psd1
 @{
     Target = "tools\NightlyNet.ps1"

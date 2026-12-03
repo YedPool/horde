@@ -182,11 +182,11 @@
            Find = '(free memory|commit headroom)'
            Replace = '(free memory)' }
         @{ Name = "unrun-counted-as-run"
-           Find = 'if ($v -cne "unrun" -and $v -cne "skipped") { $n++ }'
-           Replace = 'if ($v -cne "skipped") { $n++ }' }
+           Find = 'if ($v -cne "unrun" -and $v -cne "skipped" -and $v -cne "skip") { $n++ }'
+           Replace = 'if ($v -cne "skipped" -and $v -cne "skip") { $n++ }' }
         @{ Name = "skipped-counted-as-run"
-           Find = 'if ($v -cne "unrun" -and $v -cne "skipped") { $n++ }'
-           Replace = 'if ($v -cne "unrun") { $n++ }' }
+           Find = 'if ($v -cne "unrun" -and $v -cne "skipped" -and $v -cne "skip") { $n++ }'
+           Replace = 'if ($v -cne "unrun" -and $v -cne "skip") { $n++ }' }
         @{ Name = "skipped-stored-as-given"
            Find = 'if ($Verdict -ceq "skip" -or $Verdict -ceq "skipped") { if ($Previous -ceq "red") { return "" } return "skip" }'
            Replace = 'if ($Verdict -ceq "skip") { if ($Previous -ceq "red") { return "" } return "skip" } if ($Verdict -ceq "skipped") { return "green" }' }
@@ -206,8 +206,8 @@
            Find = 'if ($p.ok -eq $true) { continue }'
            Replace = 'if ($false) { continue }' }
         @{ Name = "skipped-compared-as-unrun"
-           Find = 'if ($v -ceq "skipped") { $skipped += $u; continue }'
-           Replace = 'if ($v -ceq "skipped") { $unrun += $u; continue }' }
+           Find = 'if ($v -ceq "skipped") { $skipped += $u; if ($was -ceq "red") { $skippedRed += $u }; continue }'
+           Replace = 'if ($v -ceq "skipped") { $unrun += $u; if ($was -ceq "red") { $skippedRed += $u }; continue }' }
         @{ Name = "skipped-line-dropped"
            Find = 'foreach ($w in @($groups.Keys)) { $lines += ("  SKIPPED " + (@($groups[$w]) -join ", ") + " - " + $w) }'
            Replace = 'foreach ($w in @()) { }' }
