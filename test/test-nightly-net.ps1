@@ -1094,6 +1094,74 @@ exit $code
     Check ($tr -match 'Fix/Tr pytest-all -> finished in \d+ s, 1 nodes red\r?\n') ("T-0538: a pytest-all with red nodes logs 'finished in N s, K nodes red' (" + (@($tr -split "`n" | Where-Object { $_ -like "*pytest-all*" }) -join " | ") + ")")
     Check ($tr -notlike "*Fix/Tr pytest-all -> green*") "T-0538: and does not say green when a node is red"
 
+    # T-0562: THE NIGHT POSTS A postmerge-net COMMIT STATUS ON EACH TESTED SHA, through the real tool, with a stand-in sender
+    # (a script that records what it was asked, so no night here ever reaches GitHub). The release gate reads these statuses.
+    $stPlant = "PLANTED-STATUS-TOKEN-7f3a9c"
+    function Invoke-StatusNight { param([string]$Name, [string]$Exit = "0", [string]$Token = "", [switch]$Throwing, [switch]$NoSenderArg, [switch]$NoDir, [string[]]$More = @(), [string]$At = "", [string]$Mutex = "")
+        $dir = Join-Path $bc ("st-" + $Name); [void][System.IO.Directory]::CreateDirectory($dir)
+        $org = Join-Path $dir "origin"; [void][System.IO.Directory]::CreateDirectory($org)
+        [void](Git $org @("init", "-q", "-b", "main")); [System.IO.File]::WriteAllText((Join-Path $org "a.txt"), "base"); [void](Git $org @("add", "-A")); [void](Git $org @("commit", "-q", "-m", "base"))
+        $wr = Join-Path $dir "wr"
+        & git.exe clone -q $org (Join-Path $wr ("Fix__" + $Name + "\tree")); if ($LASTEXITCODE -ne 0) { throw "clone failed" }
+        $tdir = Join-Path $dir "secrets"; [void][System.IO.Directory]::CreateDirectory($tdir)
+        if ($Token -ne "") { [System.IO.File]::WriteAllText((Join-Path $tdir "github-status.fix.token"), $Token) }
+        $sender = Join-Path $dir "sender.ps1"
+        $sbody = 'param([string]$Uri, $Headers, [string]$Body, [int]$TimeoutSeconds)' + "`r`n" + 'Add-Content -LiteralPath (Join-Path $PSScriptRoot "sent.txt") -Value ($Uri + " " + $Body + " auth-ok=" + ($Headers["Authorization"] -ceq "Bearer ' + $stPlant + '"))' + "`r`n"
+        if ($Throwing) { $sbody += 'throw ("The remote server returned an error: (500) Server Error. Bearer ' + $stPlant + '")' + "`r`n" }
+        [System.IO.File]::WriteAllText($sender, $sbody)
+        [System.IO.File]::WriteAllText((Join-Path $bc "exit.txt"), "0")
+        if (Test-Path -LiteralPath (Join-Path $bc "giveup.txt")) { Remove-Item -LiteralPath (Join-Path $bc "giveup.txt") -Force }
+        $common = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $root "tools\NightlyNet.ps1"), "-NoTell", "-CoverageFloorPercent", "0", "-WorkRoot", $wr, "-HeavySlotScript", $bcGate, "-Repos", ("Fix/" + $Name + ":pytest:main"), "-BisectReserveMinutes", "0", "-RunSeconds", "60", "-LongRunSeconds", "60")
+        $when = $(if ($At -ne "") { $At } else { $qNight.ToString("s") })
+        [void]@(& $exe @($common + @("-AtTime", $qNight.ToString("s"), "-MutexName", ("Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N")))))
+        if ($Exit -ne "0") {
+            foreach ($n in @("one", "two")) { [System.IO.File]::WriteAllText((Join-Path $org ($n + ".txt")), $n); [void](Git $org @("add", "-A")); [void](Git $org @("commit", "-q", "-m", $n)) }
+            [System.IO.File]::WriteAllText((Join-Path $bc "exit.txt"), $Exit)
+        }
+        $extra = @()
+        if (-not $NoDir) { $extra += @("-StatusTokenDir", $tdir) }
+        if (-not $NoSenderArg) { $extra += @("-StatusSender", $sender) }
+        $mx = $(if ($Mutex -ne "") { $Mutex } else { "Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N") })
+        $out = @(& $exe @($common + @("-AtTime", $when, "-MutexName", $mx) + $extra + $More))
+        $code = $LASTEXITCODE
+        $sent = Join-Path $dir "sent.txt"
+        $rf = Join-Path $wr ("reports\" + $qNight.ToString("yyyy-MM-dd") + ".txt")
+        return [pscustomobject]@{ code = $code; out = ($out -join "`n"); sent = @($(if (Test-Path -LiteralPath $sent) { Get-Content -LiteralPath $sent } else { @() })); log = (& { $lg = [System.IO.File]::ReadAllText((Join-Path $wr "nightly.log")); $lg.Substring([Math]::Max(0, $lg.LastIndexOf("window "))) }); report = $(if (Test-Path -LiteralPath $rf) { [System.IO.File]::ReadAllText($rf) } else { "" }); tip = ("" + @(Git $org @("rev-parse", "HEAD"))[0]).Trim() }
+    }
+    $s1 = Invoke-StatusNight -Name "Sg" -Token $stPlant
+    Check ($s1.code -eq 0) ("T-0562: a clean night with a token ends exit 0 (" + $s1.code + ")")
+    Check ($s1.sent.Count -eq 1 -and $s1.sent[0] -like ("https://api.github.com/repos/Fix/Sg/statuses/" + $s1.tip + " *")) ("T-0562: one status is posted, on the repo's tip (" + ($s1.sent -join " | ") + ")")
+    Check ($s1.sent.Count -eq 1 -and $s1.sent[0] -like '*"state":"success"*' -and $s1.sent[0] -like '*"context":"postmerge-net"*' -and $s1.sent[0] -like "*report " + $qNight.ToString("yyyy-MM-dd") + ".txt*") "T-0562: a clean night is success, context postmerge-net, naming the report"
+    Check ($s1.sent.Count -eq 1 -and $s1.sent[0] -like "*auth-ok=True") "T-0562: the sender got the bearer token of its owner's file (github-status.fix.token)"
+    Check ($s1.report -like "*postmerge-net*Fix/Sg*posted*") ("T-0562: the report says it was posted (" + (@($s1.report -split "`n" | Where-Object { $_ -like "*postmerge-net*" }) -join " | ") + ")")
+    foreach ($pair in @(@("log", $s1.log), @("stdout", $s1.out), @("report", $s1.report), @("sent record", ($s1.sent -join "`n").Replace("auth-ok", "")))) {
+        Check ($pair[1] -notlike ("*" + $stPlant + "*") -and $pair[1] -notlike "*Bearer*") ("T-0562: the planted token and the Authorization header appear nowhere in the " + $pair[0])
+    }
+    $s2 = Invoke-StatusNight -Name "Sf" -Exit "1" -Token $stPlant
+    Check ($s2.sent.Count -eq 1 -and $s2.sent[0] -like '*"state":"failure"*') ("T-0562: a night with a newly red unit posts failure (" + ($s2.sent -join " | ") + ")")
+    $s3 = Invoke-StatusNight -Name "Sn"
+    Check ($s3.code -eq 0 -and $s3.sent.Count -eq 0) "T-0562: no token file: nothing posted, the night is still exit 0"
+    Check ($s3.log -like "*Fix/Sn*no status token: no commit status posted*") ("T-0562: and the log says no status token, naming the repo (" + (@($s3.log -split "`n" | Where-Object { $_ -like "*status*" }) -join " | ") + ")")
+    Check ($s3.report -like "*no status token: no commit status posted*") "T-0562: and the report says so"
+    $s4 = Invoke-StatusNight -Name "St" -Token $stPlant -Throwing
+    Check ($s4.code -eq 0 -and $s4.report -ne "") ("T-0562: a sender that throws does not fail the night: exit 0 and the report is written (" + $s4.code + ")")
+    Check ($s4.log -like "*Fix/St*NOT posted*500*" -and $s4.report -like "*NOT posted*") "T-0562: the failed post is said in the log and the report, with its HTTP status"
+    foreach ($pair in @(@("log", $s4.log), @("stdout", $s4.out), @("report", $s4.report))) {
+        Check ($pair[1] -notlike ("*" + $stPlant + "*") -and $pair[1] -notlike "*Bearer*") ("T-0562: after a failed post the token and the header appear nowhere in the " + $pair[0])
+    }
+    $s5 = Invoke-StatusNight -Name "Ss" -Token $stPlant -NoSenderArg
+    Check ($s5.sent.Count -eq 0 -and $s5.log -like "*suite run*no commit status posted*") ("T-0562: a suite run (-AtTime, a stand-in gate) with no -StatusSender posts nothing and says so (" + (@($s5.log -split "`n" | Where-Object { $_ -like "*status*" }) -join " | ") + ")")
+    $s6 = Invoke-StatusNight -Name "Sr" -Token $stPlant -At "2026-11-01T21:00:00"
+    Check ($s6.code -eq 4 -and $s6.sent.Count -eq 0) ("T-0562: a refused start (outside the window) posts nothing (exit " + $s6.code + ")")
+    $s9 = Invoke-StatusNight -Name "Sl" -Token $stPlant -More @("-Limit", "1")
+    Check ($s9.sent.Count -eq 0 -and $s9.log -like "*subset run*no commit status posted*") "T-0562: a person's -Limit run (a partial night) posts nothing"
+    $s7 = Invoke-StatusNight -Name "Sp" -Token $stPlant -More @("-Plan")
+    Check ($s7.sent.Count -eq 0) "T-0562: -Plan posts nothing"
+    $busyName = "Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N")
+    $busyLock = New-Object System.Threading.Mutex($true, $busyName)
+    try { $s8 = Invoke-StatusNight -Name "Sb" -Token $stPlant -Mutex $busyName } finally { $busyLock.ReleaseMutex(); $busyLock.Dispose() }
+    Check ($s8.code -eq 5 -and $s8.sent.Count -eq 0) ("T-0562: a busy night (the lock is held, exit " + $s8.code + ") posts nothing")
+
     # ONLY PYTEST'S SUMMARY NAMES A FAILED TEST (2026-11-05: the night's report listed a captured log line,
     # "ERROR    root:web_reader_dialog.py:2953 ...", as a newly red test). A fake python replays that shape.
     $replay = Join-Path $work "replay"

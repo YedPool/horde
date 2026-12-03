@@ -685,11 +685,13 @@ function New-HordeNightlyReport {
     # -Memory (optional): { giveUps; minFreeGB; minCommitGB; holders = [{ name; count; gb }] } - when a gate gave up
     # waiting for memory, one line says how often and names the top 3 holders of the last give-up.
     # -AppLines (optional): the lines of the night's app closer (tools/nightly/AppCloser.ps1), CLOSED first.
-    param([string]$Date, [object[]]$Repos, $Memory = $null, [string[]]$AppLines = @(), [int]$CoverageFloorPercent = 0)
+    # -StatusLines (optional): what the night did about its postmerge-net commit statuses (Publish-HordeNightlyCommitStatuses), T-0562.
+    param([string]$Date, [object[]]$Repos, $Memory = $null, [string[]]$AppLines = @(), [int]$CoverageFloorPercent = 0, [string[]]$StatusLines = @())
     $lines = @()
     $newly = 0; foreach ($r in @($Repos)) { $newly += @($r.compare.newlyRed).Count }
     $lines += ("Nightly net " + $Date + ": " + $newly + " newly red across " + @($Repos).Count + " repos. " + (Get-HordeNightlyHeadlineStatus -Repos $Repos -CoverageFloorPercent $CoverageFloorPercent))
     foreach ($a in @($AppLines)) { if ("" + $a -ne "") { $lines += ("" + $a) } }
+    foreach ($a in @($StatusLines)) { if ("" + $a -ne "") { $lines += ("" + $a) } }
     if ($null -ne $Memory -and [int]$Memory.giveUps -gt 0) {
         $inv = [System.Globalization.CultureInfo]::InvariantCulture
         $who = @(@($Memory.holders) | Select-Object -First 3 | ForEach-Object { $_.name + " " + $_.count + " processes " + ([double]$_.gb).ToString("0.0", $inv) + " GB" })
@@ -726,6 +728,149 @@ function New-HordeNightlyReport {
         foreach ($n in @($r.notes)) { $lines += ("  note: " + $n) }
     }
     return ((@($lines | ForEach-Object { ConvertTo-HordeNightlyText $_ })) -join "`n")
+}
+
+# ---------------------------------------------------------------------------------------------------------------
+# T-0562: THE COMMIT STATUS. The night posts one GitHub commit status per repo, on the sha it tested, context
+# "postmerge-net": the gate that decides whether an automated release may go reads it. This section DECIDES what to
+# say (Get-HordeNightlyCommitStatus), finds the token (Read-HordeNightlyStatusToken) and sends (Send-HordeNightly
+# CommitStatus, with the sender injected so no suite ever reaches GitHub). tools/NightlyNet.ps1 decides WHEN: only a
+# night that ran to its report, never a refused, busy or failed one, never -Plan.
+#   success  the repo's night ran complete (no incomplete note, no unit unrun, nothing hung, guards green or none) and
+#            NO unit is newly red. Still-red units are allowed (their merge is older than the day), and units skipped
+#            because the night lacks their need do not count against it. A newly red the bisect calls flaky is a
+#            failure all the same: flaky is a name for the red, not a clearing of it.
+#   failure  any newly red unit, a red unit with no verdict last night (it is red now), or the repo-wide guards RED.
+#   error    nothing newly red to report but the night proves nothing: incomplete, a unit unrun or hung, guards that
+#            could not run.
+# A MISSING TOKEN POSTS NOTHING. The release gate reads a missing status as a fail, so a night without a token never
+# looks like a pass. The token is read from a file only (never an argument, never the environment), is never logged,
+# echoed or put in the report, and a failed post is cut to its HTTP status and message: the request headers never
+# reach a line. A fine-grained token covers one owner, so the lookup is per owner first.
+# ---------------------------------------------------------------------------------------------------------------
+
+function Get-HordeNightlyRowField {
+    # An optional field of a repo row, or the default: rows from older callers lack some, and strict mode refuses a missing one.
+    param($Row, [string]$Name, $Default = $null)
+    if ($null -ne $Row -and $Row.PSObject.Properties[$Name]) { return $Row.$Name }
+    return $Default
+}
+
+function Get-HordeNightlyCommitStatus {
+    # One repo row (the shape New-HordeNightlyReport takes) and the report file's name -> { state; description }.
+    # The description is at most 140 characters (GitHub's limit), plain ASCII, and names the counts and the report.
+    param($Row, [string]$ReportName)
+    $c = Get-HordeNightlyRowField $Row "compare"
+    $count = { param($Name) $v = $null; if ($null -ne $c -and $c.PSObject.Properties[$Name]) { $v = @($c.$Name) }; if ($null -eq $v) { return 0 }; return @($v | Where-Object { "" + $_ -ne "" }).Count }
+    $newly = (& $count "newlyRed") + (& $count "newRed")
+    $culprits = @(@(Get-HordeNightlyRowField $Row "culprits" @()) | Where-Object { $null -ne $_ }).Count
+    if ($culprits -gt $newly) { $newly = $culprits }
+    $still = & $count "stillRed"
+    $hung = & $count "hung"
+    $unrun = [int](Get-HordeNightlyRowField $Row "unrunCount" 0)
+    $incomplete = "" + (Get-HordeNightlyRowField $Row "incomplete" "")
+    $run = [int](Get-HordeNightlyRowField $Row "suiteCount" 0)
+    $g = Get-HordeNightlyRowField $Row "guards"
+    $gs = ""; if ($null -ne $g -and $g.PSObject.Properties["state"]) { $gs = "" + $g.state }
+    $guardsRed = ($gs -ceq "RED")
+    $guardsBad = ($gs -ne "" -and -not $guardsRed -and $gs -cne "green" -and $gs -notlike "no repo-wide guard*")
+    $state = "success"
+    if ($newly -gt 0 -or $guardsRed) { $state = "failure" }
+    elseif ($incomplete -ne "" -or $unrun -gt 0 -or $hung -gt 0 -or $guardsBad) { $state = "error" }
+    $stem = [System.IO.Path]::GetFileNameWithoutExtension($ReportName)
+    $desc = "night " + $stem + ": " + $run + " run, " + $newly + " newly red, " + $still + " still red"
+    if ($incomplete -ne "") { $desc += ", incomplete" }
+    if ($unrun -gt 0) { $desc += ", " + $unrun + " not run" }
+    if ($hung -gt 0) { $desc += ", " + $hung + " hung" }
+    if ($guardsRed) { $desc += ", guards RED" } elseif ($guardsBad) { $desc += ", guards not run" }
+    $desc += "; report " + $ReportName
+    $desc = $desc -replace "[^\x20-\x7E]", "?"
+    if ($desc.Length -gt 140) { $desc = $desc.Substring(0, 140) }
+    return [pscustomobject]@{ state = $state; description = $desc }
+}
+
+function Read-HordeNightlyStatusToken {
+    # The token for one owner, from FILES in -Dir only: github-status.<owner in lower case>.token first, else
+    # github-status.token. An empty or whitespace file is no token. -> { token; name }: token is "" when there is none, name is
+    # the file's own name (never its content). An owner with anything but letters, digits, dot, dash and underscore reads no file.
+    param([string]$Dir, [string]$Owner)
+    $none = [pscustomobject]@{ token = ""; name = "" }
+    if ("" + $Owner -notmatch '^[A-Za-z0-9_.-]+$') { return $none }
+    foreach ($name in @(("github-status." + $Owner.ToLowerInvariant() + ".token"), "github-status.token")) {
+        try {
+            $f = Join-Path $Dir $name
+            if (Test-Path -LiteralPath $f -PathType Leaf) {
+                $t = ("" + [System.IO.File]::ReadAllText($f)).Trim()
+                if ($t -ne "") { return [pscustomobject]@{ token = $t; name = $name } }
+            }
+        } catch { }
+    }
+    return $none
+}
+
+function Invoke-HordeNightlyStatusRequest {
+    # The real sender: one POST, a timeout, throws on any answer that is not a success. Tests give another sender.
+    param([string]$Uri, $Headers, [string]$Body, [int]$TimeoutSeconds = 30)
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
+    [void](Invoke-RestMethod -Method Post -Uri $Uri -Headers $Headers -Body $Body -ContentType "application/json" -TimeoutSec $TimeoutSeconds -UseBasicParsing)
+}
+
+function Get-HordeNightlyStatusErrorText {
+    # What a failed post may say: the HTTP status and the message, cut short, with the token and any header scrubbed out.
+    # The request is never part of it. -> one ASCII line of at most 120 characters.
+    param($ErrorRecord, [string]$Token)
+    $code = ""
+    try {
+        $r = $ErrorRecord.Exception.Response
+        if ($null -ne $r -and $r.PSObject.Properties["StatusCode"]) { $code = "HTTP " + [int]$r.StatusCode + ": " }
+    } catch { }
+    $m = "" + $ErrorRecord.Exception.Message
+    if ($Token -ne "") { $m = $m.Replace($Token, "***") }
+    $m = $m -replace '(?i)\b(Bearer|Basic)\s+\S+', '***'
+    $m = $m -replace '(?i)authorization\S*', 'header'
+    $t = ConvertTo-HordeNightlyText ($code + $m)
+    if ($t.Length -gt 120) { $t = $t.Substring(0, 120) }
+    return $t
+}
+
+function Send-HordeNightlyCommitStatus {
+    # POST https://api.github.com/repos/OWNER/REPO/statuses/SHA with { state, context "postmerge-net", description }.
+    # -Sender: a scriptblock ($Uri, $Headers, $Body, $TimeoutSeconds) that throws on failure; default the real one.
+    # Never throws. -> one short line saying posted or NOT posted and why; it never holds the token or a header.
+    param([string]$Repo, [string]$Sha, [string]$State, [string]$Description, [string]$Token, [scriptblock]$Sender = $null, [int]$TimeoutSeconds = 30)
+    $short = Format-HordeNightlySha $Sha
+    $who = "postmerge-net " + $Repo + " " + $short + ": "
+    try {
+        if ("" + $Repo -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { return ("postmerge-net " + (ConvertTo-HordeNightlyText $Repo) + ": NOT posted: not OWNER/REPO") }
+        if ("" + $Sha -notmatch '^[0-9a-fA-F]{7,64}$') { return ("postmerge-net " + $Repo + ": NOT posted: no tested sha") }
+        if ("" + $Token -eq "") { return ("postmerge-net " + $Repo + ": NOT posted: no token") }
+        $uri = "https://api.github.com/repos/" + $Repo + "/statuses/" + $Sha
+        $headers = @{ "Authorization" = ("Bearer " + $Token); "Accept" = "application/vnd.github+json"; "User-Agent" = "horde-nightly-net" }
+        $body = (@{ state = $State; context = "postmerge-net"; description = $Description } | ConvertTo-Json -Compress)
+        if ($null -ne $Sender) { [void](& $Sender -Uri $uri -Headers $headers -Body $body -TimeoutSeconds $TimeoutSeconds) }
+        else { Invoke-HordeNightlyStatusRequest -Uri $uri -Headers $headers -Body $body -TimeoutSeconds $TimeoutSeconds }
+        return ($who + $State + " posted")
+    } catch {
+        return ($who + "NOT posted: " + (Get-HordeNightlyStatusErrorText -ErrorRecord $_ -Token $Token))
+    }
+}
+
+function Publish-HordeNightlyCommitStatuses {
+    # One status per repo row, on the row's tip, each with its owner's token (Read-HordeNightlyStatusToken). A repo with no
+    # token posts nothing and says "no status token: no commit status posted" with its name. Never throws; one line per repo.
+    param([object[]]$Rows, [string]$ReportName, [string]$TokenDir, [scriptblock]$Sender = $null)
+    $lines = @()
+    foreach ($r in @($Rows)) {
+        $repo = "" + (Get-HordeNightlyRowField $r "repo" "")
+        try {
+            $owner = ($repo -split "/")[0]
+            $tok = Read-HordeNightlyStatusToken -Dir $TokenDir -Owner $owner
+            if ($tok.token -eq "") { $lines += ("postmerge-net " + $repo + ": no status token: no commit status posted"); continue }
+            $s = Get-HordeNightlyCommitStatus -Row $r -ReportName $ReportName
+            $lines += (Send-HordeNightlyCommitStatus -Repo $repo -Sha ("" + (Get-HordeNightlyRowField $r "tip" "")) -State $s.state -Description $s.description -Token $tok.token -Sender $Sender)
+        } catch { $lines += ("postmerge-net " + (ConvertTo-HordeNightlyText $repo) + ": NOT posted: " + (Get-HordeNightlyStatusErrorText -ErrorRecord $_ -Token "")) }
+    }
+    return @($lines | ForEach-Object { ConvertTo-HordeNightlyText $_ })
 }
 
 # ---------------------------------------------------------------------------------------------------------------

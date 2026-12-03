@@ -5,9 +5,23 @@
 #       [-RunSeconds 1500] [-LongRunSeconds 3600] [-BisectReserveMinutes 30] [-MaxBisectRuns 40] [-Target M]
 #       [-MinFreeGB 4.5] [-MinCommitHeadroomGB 2] [-ShortSlotWaitSeconds 120] [-NoCloseApps] [-AppCloseWaitSeconds 60]
 #       [-AppRetryMinutes 15] [-MinFitSeconds 600] [-ProbesFile <json, for the suite>]
+#       [-StatusTokenDir <dir>] [-StatusSender <script, for the suite>]
 #   -Repos entries are OWNER/REPO:KIND:BRANCH, KIND horde (PowerShell suites, in both shells, and the repo-wide guards)
 #   or pytest (the whole pytest run, plus the critical flake8 classes). The default is horde first, then the
 #   Orahvision-Universal repo.
+#
+# THE COMMIT STATUS (T-0562). When a night ran to its report, it posts ONE GitHub commit status per repo on the sha it
+#   tested, context "postmerge-net", state success, failure or error (core Get-HordeNightlyCommitStatus: success only for a
+#   complete night with no newly red unit, failure for any newly red unit, error when the night proves nothing), with the
+#   counts and the report's file name in its description. It is posted after the night's work and before the tell, and the
+#   report says what was posted. The automated release gate reads it. A MISSING TOKEN POSTS NOTHING, with one log line and
+#   one report line naming the repo ("no status token: no commit status posted"): the release gate treats a missing status
+#   as a fail, so a night without a token can never look like a pass. The token is read from a FILE only, in -StatusTokenDir
+#   (default %LOCALAPPDATA%\horde\secrets): github-status.<owner in lower case>.token first (a fine-grained token covers one
+#   owner), else github-status.token. It is never printed, logged or put in the report, and a failed post is cut to its HTTP
+#   status and message. A post that fails never fails the night. A refused (outside the window), busy (lock held) or failed
+#   night, -Plan, a person's -Only or -Limit run, and a suite run (-AtTime or -HeavySlotScript) post nothing; a suite run
+#   may pass -StatusSender, a script taking -Uri -Headers -Body -TimeoutSeconds, which stands in for GitHub.
 #
 # THE FOUNDER'S RULE (2026-10-22). Merges no longer wait for test runs during the day. This run is the one
 # test run of the day: it covers every merge since the last one and reports to M by 07:00 EDT, naming the
@@ -98,6 +112,8 @@ param(
     [ValidateRange(1, 120)][int]$AppRetryMinutes = 15,
     [string]$ChromeUserData = "",
     [string]$ProbesFile = "",
+    [string]$StatusTokenDir = "",
+    [string]$StatusSender = "",
     [switch]$NoCloseApps,
     [switch]$Plan,
     [switch]$NoTell
@@ -122,6 +138,8 @@ if (@($Only).Count -gt 0 -or $Limit -gt 0) { $CoverageFloorPercent = 0 }
 if ($WorkRoot -eq "") { $WorkRoot = Join-Path (Join-Path $env:LOCALAPPDATA "horde") "nightly" }
 if ($HordeScript -eq "") { $HordeScript = Join-Path (Split-Path -Parent $PSScriptRoot) "horde.ps1" }
 # -HeavySlotScript is for the suite: a stand-in gate, so a whole night can be driven with no real slot or memory.
+# The folder of the commit-status token files (T-0562): read by name only, never listed or printed.
+if ($StatusTokenDir -eq "") { $StatusTokenDir = Join-Path (Join-Path $env:LOCALAPPDATA "horde") "secrets" }
 $HeavySlot = $(if ($HeavySlotScript -ne "") { $HeavySlotScript } else { Join-Path $PSScriptRoot "HeavySlot.ps1" })
 $Inv = [System.Globalization.CultureInfo]::InvariantCulture
 # The night's memory state: short on memory after a give-up (core Update-HordeNightlyMemoryShort), how many gates
@@ -766,7 +784,21 @@ try {
             skipReasons = $c.skipReasons; pending = @($c.state.pending) }
     }
     $memory = [pscustomobject]@{ giveUps = $script:MemoryGiveUps; minFreeGB = (@($ctxs | ForEach-Object { $_.kind } | Select-Object -Unique | ForEach-Object { $_ + " " + (Get-NightlyFloor $_).freeGB.ToString($Inv) }) -join ", "); minCommitGB = (Get-NightlyFloor $ctxs[0].kind).commitGB.ToString($Inv); holders = @($script:MemoryHolders) }
-    $body = New-HordeNightlyReport -Date $Date -Repos $repoRows -Memory $memory -AppLines @($script:AppCloser.lines) -CoverageFloorPercent $CoverageFloorPercent
+    # T-0562: the postmerge-net commit status of each repo, on the sha it tested (core Publish-HordeNightlyCommitStatuses decides
+    # and sends; this decides WHEN). Before the report body so the report says what was posted; it never throws, so a failed
+    # post never fails the night. Nothing is posted by a suite run (no real GitHub from a suite) unless it brings its own
+    # sender, nor by a person's -Only or -Limit run (a partial night says nothing of the sha).
+    $statusLines = @()
+    if (@($Only).Count -gt 0 -or $Limit -gt 0) { $statusLines = @("postmerge-net: a subset run (-Only or -Limit): no commit status posted") }
+    elseif (($AtTime -ne "" -or $HeavySlotScript -ne "") -and $StatusSender -eq "") { $statusLines = @("postmerge-net: a suite run (-AtTime or -HeavySlotScript) with no -StatusSender: no commit status posted") }
+    else {
+        $statusSend = $null
+        if ($StatusSender -ne "") { $senderPath = $StatusSender; $statusSend = { param($Uri, $Headers, $Body, $TimeoutSeconds) & $senderPath -Uri $Uri -Headers $Headers -Body $Body -TimeoutSeconds $TimeoutSeconds }.GetNewClosure() }
+        try { $statusLines = @(Publish-HordeNightlyCommitStatuses -Rows $repoRows -ReportName ($Date + ".txt") -TokenDir $StatusTokenDir -Sender $statusSend) }
+        catch { $statusLines = @("postmerge-net: NOT posted: " + (Get-HordeNightlyStatusErrorText -ErrorRecord $_ -Token "")) }
+    }
+    foreach ($sl in $statusLines) { Write-NightlyNetLine $sl }
+    $body = New-HordeNightlyReport -Date $Date -Repos $repoRows -Memory $memory -AppLines @($script:AppCloser.lines) -CoverageFloorPercent $CoverageFloorPercent -StatusLines $statusLines
     $thin = @(Get-HordeNightlyCoverageFindings -Repos $repoRows -FloorPercent $CoverageFloorPercent)
     if ($thin.Count -gt 0) { Write-NightlyNetLine ("below the coverage floor of " + $CoverageFloorPercent + " percent: " + ($thin -join ", ")) }
     if ($body.Length -gt 6000) { $body = $body.Substring(0, 6000) + " ...cut, the full report is in the report folder." }
