@@ -87,8 +87,8 @@ $collapsed = @($joined | ConvertFrom-Json)
 if ($PSEdition -ceq "Desktop") {
     Check ($collapsed.Count -eq 1) "CONTROL: wrapping the pipeline in @() really does collapse three panes into one here"
 } else {
-    # PowerShell 7 unrolls the parsed array, so the 5.1 collapse is absent here; build the collapsed shape directly to show the count check can fail.
-    Check ($collapsed.Count -eq 3 -and @(,$collapsed).Count -eq 1) "CONTROL: PowerShell 7 keeps three panes, and a list collapsed into one element counts 1, so the count check below can fail"
+    # PowerShell 7 unrolls the parsed array, so the 5.1 collapse is absent here.
+    Check ($collapsed.Count -eq 3) "CONTROL: PowerShell 7 does not collapse the parsed list (3 panes); the trap the next check guards exists under Windows PowerShell 5.1"
 }
 $panes = ConvertFrom-HordeWeztermJson -Raw $lines
 Check (@($panes).Count -eq 3) "assign first, then wrap: three panes stay three"
