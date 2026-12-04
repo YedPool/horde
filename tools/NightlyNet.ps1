@@ -5,9 +5,23 @@
 #       [-RunSeconds 1500] [-LongRunSeconds 3600] [-BisectReserveMinutes 30] [-MaxBisectRuns 40] [-Target M]
 #       [-MinFreeGB 4.5] [-MinCommitHeadroomGB 2] [-ShortSlotWaitSeconds 120] [-NoCloseApps] [-AppCloseWaitSeconds 60]
 #       [-AppRetryMinutes 15] [-MinFitSeconds 600] [-ProbesFile <json, for the suite>]
+#       [-StatusTokenDir <dir>] [-StatusSender <script, for the suite>] [-StatusApiBase <url, for the suite>]
 #   -Repos entries are OWNER/REPO:KIND:BRANCH, KIND horde (PowerShell suites, in both shells, and the repo-wide guards)
 #   or pytest (the whole pytest run, plus the critical flake8 classes). The default is horde first, then the
 #   Orahvision-Universal repo.
+#
+# THE COMMIT STATUS (T-0562). When a night ran to its report, it posts ONE GitHub commit status per repo on the sha it
+#   tested, context "postmerge-net", state success, failure or error (core Get-HordeNightlyCommitStatus: success only for a
+#   complete night with no newly red unit, failure for any newly red unit, error when the night proves nothing), with the
+#   counts and the report's file name in its description. It is posted after the night's work and before the tell, and the
+#   report says what was posted. The automated release gate reads it. A MISSING TOKEN POSTS NOTHING, with one log line and
+#   one report line naming the repo ("no status token: no commit status posted"): the release gate treats a missing status
+#   as a fail, so a night without a token can never look like a pass. The token is read from a FILE only, in -StatusTokenDir
+#   (default %LOCALAPPDATA%\horde\secrets): github-status.<owner in lower case>.token first (a fine-grained token covers one
+#   owner), else github-status.token. It is never printed, logged or put in the report, and a failed post is cut to its HTTP
+#   status and message. A post that fails never fails the night. A refused (outside the window), busy (lock held) or failed
+#   night, -Plan, a person's -Only or -Limit run, and a suite run (-AtTime or -HeavySlotScript) post nothing; a suite run
+#   may pass -StatusSender, a script taking -Uri -Headers -Body -TimeoutSeconds, which stands in for GitHub.
 #
 # THE FOUNDER'S RULE (2026-10-22). Merges no longer wait for test runs during the day. This run is the one
 # test run of the day: it covers every merge since the last one and reports to M by 07:00 EDT, naming the
@@ -98,6 +112,9 @@ param(
     [ValidateRange(1, 120)][int]$AppRetryMinutes = 15,
     [string]$ChromeUserData = "",
     [string]$ProbesFile = "",
+    [string]$StatusTokenDir = "",
+    [string]$StatusSender = "",
+    [string]$StatusApiBase = "https://api.github.com",
     [switch]$NoCloseApps,
     [switch]$Plan,
     [switch]$NoTell
@@ -122,6 +139,8 @@ if (@($Only).Count -gt 0 -or $Limit -gt 0) { $CoverageFloorPercent = 0 }
 if ($WorkRoot -eq "") { $WorkRoot = Join-Path (Join-Path $env:LOCALAPPDATA "horde") "nightly" }
 if ($HordeScript -eq "") { $HordeScript = Join-Path (Split-Path -Parent $PSScriptRoot) "horde.ps1" }
 # -HeavySlotScript is for the suite: a stand-in gate, so a whole night can be driven with no real slot or memory.
+# The folder of the commit-status token files (T-0562): read by name only, never listed or printed.
+if ($StatusTokenDir -eq "") { $StatusTokenDir = Join-Path (Join-Path $env:LOCALAPPDATA "horde") "secrets" }
 $HeavySlot = $(if ($HeavySlotScript -ne "") { $HeavySlotScript } else { Join-Path $PSScriptRoot "HeavySlot.ps1" })
 $Inv = [System.Globalization.CultureInfo]::InvariantCulture
 # The night's memory state: short on memory after a give-up (core Update-HordeNightlyMemoryShort), how many gates
@@ -386,26 +405,15 @@ function Invoke-NightlyUnit {
 }
 
 function Read-NightlyState {
+    # core Read-HordeNightlyStateFile: the same reader the accept tool uses (tools/nightly/Accept-NightlyRed.ps1).
     param([string]$Path)
-    $s = @{ lastTip = ""; units = @{}; pending = @() }
-    if (-not (Test-Path -LiteralPath $Path)) { return $s }
-    try {
-        $o = ConvertFrom-HordeJson ([System.IO.File]::ReadAllText($Path))
-        $s.lastTip = "" + $o.lastTip
-        foreach ($p in $o.units.PSObject.Properties) { $s.units["" + $p.Name] = "" + $p.Value }
-        if ($o.PSObject.Properties["pending"]) { $s.pending = @(@($o.pending) | Where-Object { "" + $_ -ne "" } | ForEach-Object { "" + $_ }) }
-    } catch { Write-NightlyNetLine ("state unreadable, treated as empty: " + $Path + ": " + $_.Exception.Message); return @{ lastTip = ""; units = @{}; pending = @() } }
-    return $s
+    return (Read-HordeNightlyStateFile -Path $Path -Say { param($l) Write-NightlyNetLine $l })
 }
 
 function Write-NightlyState {
+    # core Write-HordeNightlyStateFile: a temp file beside the state, then a move over it.
     param([string]$Path, $State)
-    $u = [ordered]@{}
-    foreach ($k in (@($State.units.Keys) | Sort-Object)) { $u[$k] = $State.units[$k] }
-    $text = ([ordered]@{ lastTip = $State.lastTip; units = $u; pending = @($State.pending) } | ConvertTo-Json -Depth 4)
-    $tmp = $Path + ".tmp"
-    [System.IO.File]::WriteAllText($tmp, $text)
-    Move-Item -LiteralPath $tmp -Destination $Path -Force
+    Write-HordeNightlyStateFile -Path $Path -State $State
 }
 
 function New-NightlyContext {
@@ -482,8 +490,10 @@ function Invoke-NightlyPhaseOne {
         else {
             $g = Invoke-NightlySlot -Script "guards-wrap.ps1" -Worktree $WrapDir -ScriptArgs @("-Horde", $HordeScript, "-Repo", $Ctx.repo) -Tag ($tag + "-guards") -Seconds $LongRunSeconds
             $text = Get-HordeNightlyGuardsNoticeText -Output (Read-NightlyLog $g.out)
-            $st = "could not run"
-            if (-not $g.timedOut) { if ($g.code -eq 0) { $st = "green" } elseif ($g.code -eq 1) { $st = "RED" } elseif ($g.code -eq 125 -or $g.code -eq 128) { $st = "not run (no slot or no night)"; $text = "" } }
+            # core Get-HordeNightlyGuardsOutputState: green or NOTHING OWED (the wrapper's own last line), RED, not run, could not run, and the sha it ran on.
+            $gAns = Get-HordeNightlyGuardsOutputState -Code $g.code -TimedOut:$g.timedOut -Output (Read-NightlyLog $g.out)
+            $st = $gAns.state
+            if ($st -like "not run*") { $text = "" }
             $Ctx.guards = [pscustomobject]@{ state = $st; text = $text }
         }
     } else { $Ctx.guards = [pscustomobject]@{ state = "no repo-wide guard list (flake8 critical is a unit below)"; text = "" } }
@@ -648,7 +658,9 @@ function Save-NightlyState {
     # core Update-HordeNightlyState decides: tonight's verdicts always, the tip only when every unit ran, and what M was
     # not told (the tell failed) kept pending for the next report.
     param($Ctx, $Row, [bool]$Told)
-    $next = Update-HordeNightlyState -State $Ctx.state -Verdicts $Ctx.verdicts -Kind $Ctx.kind -Tip $Ctx.tip -Complete ($Ctx.incomplete -eq "" -and $Ctx.unrun -eq 0) -Told $Told -Findings @(Get-HordeNightlyFindingLines -Row $Row) -Date $Date
+    # The seed marker first (core Write-HordeNightlySeedMarker: once, beside the state), so a state that fails to save after it never seeds again.
+    if ($true -eq $Row.baselineSet) { Write-HordeNightlySeedMarker -StatePath $Ctx.statePath -Date $Date }
+    $next = Update-HordeNightlyState -State $Ctx.state -Verdicts $Ctx.verdicts -Kind $Ctx.kind -Tip $Ctx.tip -Complete ($Ctx.incomplete -eq "" -and $Ctx.unrun -eq 0) -Told $Told -Findings @(Get-HordeNightlyFindingLines -Row $Row) -Date $Date -AcceptedReds $Row.acceptedReds
     Write-NightlyState -Path $Ctx.statePath -State $next
 }
 
@@ -760,13 +772,38 @@ try {
     foreach ($c in $ctxs) { Invoke-NightlyBisect -Ctx $c -Cutoff $cutoff }
 
     $repoRows = @()
+    # THE CHECKED RECORD (guards-checked.jsonl beside guards-owed.jsonl): which merges a guard run has covered. Said unknown ($null) when it cannot be read.
+    $checkedShas = $null
+    try {
+        $checkedPath = Join-Path (Join-Path (Get-HordeHome) "merge") "guards-checked.jsonl"
+        $checkedText = ""; if (Test-Path -LiteralPath $checkedPath) { $checkedText = [System.IO.File]::ReadAllText($checkedPath) }
+        $checkedShas = Read-HordeNightlyCheckedShas -Text $checkedText
+    } catch { Write-NightlyNetLine ("the guards-checked record could not be read: " + (ConvertTo-HordeNightlyText ("" + $_.Exception.Message))) }
     foreach ($c in $ctxs) {
-        $repoRows += [pscustomobject]@{ repo = $c.repo; tip = $c.tip; lastTip = $c.state.lastTip; merges = $c.merges; guards = $c.guards
+        # The accepted reds in force tonight (core Get-HordeNightlyAcceptance): the stored set, or the seed the first night; a set missing after the seed
+        # (the marker beside the state says it was made) is EMPTY, said in the report, never seeded again.
+        $seededAt = Read-HordeNightlySeedMarker -StatePath $c.statePath
+        $acceptance = Get-HordeNightlyAcceptance -Stored $c.state.acceptedReds -Compare $c.compare -Date $Date -SeededAt $seededAt
+        $repoRows += [pscustomobject]@{ acceptedReds = $acceptance.accepted; baselineSet = $acceptance.baselineSet; acceptedDropped = $acceptance.dropped; seededAt = $seededAt
+            uncheckedMerges = $(if ($null -eq $checkedShas) { $null } else { Get-HordeNightlyUncheckedMergeCount -Merges @($c.merges) -Checked $checkedShas }); repo = $c.repo; tip = $c.tip; lastTip = $c.state.lastTip; merges = $c.merges; guards = $c.guards
             suiteCount = (Get-HordeNightlyRunCount -Verdicts $c.verdicts); unrunCount = $c.unrun; compare = $c.compare; culprits = $c.culprits; notes = $c.notes; incomplete = $c.incomplete
             skipReasons = $c.skipReasons; pending = @($c.state.pending) }
     }
     $memory = [pscustomobject]@{ giveUps = $script:MemoryGiveUps; minFreeGB = (@($ctxs | ForEach-Object { $_.kind } | Select-Object -Unique | ForEach-Object { $_ + " " + (Get-NightlyFloor $_).freeGB.ToString($Inv) }) -join ", "); minCommitGB = (Get-NightlyFloor $ctxs[0].kind).commitGB.ToString($Inv); holders = @($script:MemoryHolders) }
-    $body = New-HordeNightlyReport -Date $Date -Repos $repoRows -Memory $memory -AppLines @($script:AppCloser.lines) -CoverageFloorPercent $CoverageFloorPercent
+    # T-0562: THE POSTMERGE-NET STATUS, DECIDED FIRST AND POSTED AFTER THE REPORT IS ON DISK (review of PR 530). Here the rows are judged and the tokens
+    # read (core New-HordeNightlyStatusPlan: nothing is sent), and the report says what was decided and "posting next". Only after the report file is
+    # written does anything go out, so a night that fails before or while writing its report posts nothing. Nothing is posted by a suite run (no real
+    # GitHub from a suite) unless it brings its own sender, nor by a person's -Only or -Limit run (a partial night says nothing of the sha).
+    $statusPlan = @()
+    $statusLines = @()
+    if (@($Only).Count -gt 0 -or $Limit -gt 0) { $statusLines = @("postmerge-net: a subset run (-Only or -Limit): no commit status posted") }
+    elseif (($AtTime -ne "" -or $HeavySlotScript -ne "") -and $StatusSender -eq "") { $statusLines = @("postmerge-net: a suite run (-AtTime or -HeavySlotScript) with no -StatusSender: no commit status posted") }
+    else {
+        try { $statusPlan = @(New-HordeNightlyStatusPlan -Rows $repoRows -ReportName ($Date + ".txt") -TokenDir $StatusTokenDir -CoverageFloorPercent $CoverageFloorPercent); $statusLines = @($statusPlan | ForEach-Object { $_.line }) }
+        catch { $statusPlan = @(); $statusLines = @("postmerge-net: NOT posted: " + (Get-HordeNightlyStatusErrorText -ErrorRecord $_ -Token "")) }
+    }
+    foreach ($sl in $statusLines) { Write-NightlyNetLine $sl }
+    $body = New-HordeNightlyReport -Date $Date -Repos $repoRows -Memory $memory -AppLines @($script:AppCloser.lines) -CoverageFloorPercent $CoverageFloorPercent -StatusLines $statusLines
     $thin = @(Get-HordeNightlyCoverageFindings -Repos $repoRows -FloorPercent $CoverageFloorPercent)
     if ($thin.Count -gt 0) { Write-NightlyNetLine ("below the coverage floor of " + $CoverageFloorPercent + " percent: " + ($thin -join ", ")) }
     if ($body.Length -gt 6000) { $body = $body.Substring(0, 6000) + " ...cut, the full report is in the report folder." }
@@ -777,6 +814,31 @@ try {
     # lanes' retry loops took the slot within a second, and the night's only bisect gave up after 900 s. A bisect step may
     # start only if it ends by the run cutoff (06:15), and its gate ends it at its run limit, so the claim is gone by then.
     if ($null -ne $claim) { $claim.Dispose(); $claim = $null; Write-NightlyNetLine "bisects and report done: first claim on the heavy slot released" }
+    # THE POST (T-0562), after the report file is written and before the tell: send what was decided, log each line, and rewrite the report with what
+    # happened (posted, NOT posted and why). Never throws, so a failed post, or a report that cannot be rewritten, never fails the night.
+    # THE STATE IS SAVED BEFORE ANYTHING IS POSTED (review 2): a status on a sha that the saved state does not back (the accepted set, the verdicts) must not
+    # outlive a failed save. The save below runs again after the tell, from the same inputs, with whether M was told.
+    if (@($statusPlan | Where-Object { "" + $_.token -ne "" }).Count -gt 0) {
+        $earlySaved = $true
+        for ($i = 0; $i -lt $ctxs.Count; $i++) {
+            try { Save-NightlyState -Ctx $ctxs[$i] -Row $repoRows[$i] -Told $false }
+            catch { $earlySaved = $false; Write-NightlyNetLine ("state of " + $ctxs[$i].repo + " could not be saved: " + (ConvertTo-HordeNightlyText ("" + $_.Exception.Message)) + ": no commit status posted") }
+        }
+        if (-not $earlySaved) { $statusPlan = @() }
+    }
+    if (@($statusPlan | Where-Object { "" + $_.token -ne "" }).Count -gt 0) {
+        $statusSend = $null
+        if ($StatusSender -ne "") { $senderPath = $StatusSender; $statusSend = { param($Uri, $Headers, $Body, $TimeoutSeconds) & $senderPath -Uri $Uri -Headers $Headers -Body $Body -TimeoutSeconds $TimeoutSeconds }.GetNewClosure() }
+        $postLines = @()
+        try { $postLines = @(Send-HordeNightlyStatusPlan -Plan $statusPlan -Sender $statusSend -ApiBase $StatusApiBase) }
+        catch { $postLines = @("postmerge-net: NOT posted: " + (Get-HordeNightlyStatusErrorText -ErrorRecord $_ -Token "")) }
+        foreach ($pl in $postLines) { Write-NightlyNetLine $pl }
+        try {
+            $body = New-HordeNightlyReport -Date $Date -Repos $repoRows -Memory $memory -AppLines @($script:AppCloser.lines) -CoverageFloorPercent $CoverageFloorPercent -StatusLines $postLines
+            if ($body.Length -gt 6000) { $body = $body.Substring(0, 6000) + " ...cut, the full report is in the report folder." }
+            [System.IO.File]::WriteAllText($file, $body + "`n")
+        } catch { Write-NightlyNetLine ("the report could not be rewritten with the status result: " + (ConvertTo-HordeNightlyText ("" + $_.Exception.Message))) }
+    }
     # The state is ALWAYS saved (review of PR 380, finding 2): tonight's verdicts and tip are test facts whether or not M
     # heard them. What M did not hear is kept apart, pending, and re-listed in every report until a tell succeeds. Each
     # repo's save is its own try: one that throws after the tell must not turn a delivered report into a FAILED night.
