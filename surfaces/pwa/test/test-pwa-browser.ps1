@@ -534,6 +534,11 @@ try {
     # THE STICK THRESHOLD: 30 px up is still the bottom; 300 px up is away, and the button shows.
     $near = Invoke-Browser @{ cmd = "chatScrollTo"; dist = 30 }
     Check ($near.ok -and $near.value.dist -ge 25 -and -not $near.value.jumpShown) ("30 px above the bottom counts as the bottom: no button (" + (Show-Place $near) + ")")
+    # THE RACE BEHIND THE NIGHTLY NET'S TWO FAILURES (T-0576): the live refresh redraws the chat, and a redraw with the
+    # window within 48 px of the bottom puts it at the bottom (chat-scroll.js, STICK_PX). One landing just after the
+    # scroll above left dist 0 for the check to read. Here one is made to land, 150 ms after the scroll.
+    $late = Invoke-Browser @{ cmd = "chatScrollTo"; dist = 30; disturb = $true }
+    Check ($late.ok -and $late.value.dist -ge 25 -and -not $late.value.jumpShown) ("CONTROL: a redraw landing just after the scroll does not leave the window at 0 px: the position is read once the page is quiet (" + (Show-Place $late) + ")")
     $up = Invoke-Browser @{ cmd = "chatScrollTo"; dist = 1500 }
     Check ($up.ok -and $up.value.jumpShown -and $up.value.jumpText -ceq "Jump to latest" -and $up.value.jumpTag -ceq "BUTTON" -and $up.value.jumpType -ceq "button") ("scrolled up, a real button says Jump to latest (" + (Show-Place $up) + ")")
     Check ($up.ok -and $up.value.jumpH -ge 44 -and $up.value.jumpBottom -le ($up.value.textTop + 0.5) -and $up.value.jumpTop -ge ($up.value.composeTop - 0.5) -and $up.value.jumpRight -le 412 -and $up.value.jumpLeft -ge 0) ("at phone size it is at least 44 px tall, inside the composer's own band above the field: it covers neither the field nor a message (" + (Show-Place $up) + ")")
