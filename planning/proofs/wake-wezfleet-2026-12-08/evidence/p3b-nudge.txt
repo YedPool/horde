@@ -1,0 +1,1 @@
+NUDGE ANSWER: {"state":"known","value":{"id":"08e0f8a7-2a46-448c-a911-eb3ae8af0bec","outcome":"busy","reason":"mid-turn: the session says it is 'busy', not idle; its own turn boundary delivers the mail; nothing typed","at":"2026-12-08T15:36:33.8971373Z","elapsedMs":1578},"reason":"","observedAt":"2026-12-08T15:36:33.8971373Z"}

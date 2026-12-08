@@ -170,6 +170,11 @@ function Get-HordeWakerCapabilityNames {
     return @($script:HordeWakerCapabilityNames)
 }
 
+function Get-HordeWakerProductionRequires {
+    # The capabilities the production path requires of a waker, as one list the port and its tests share.
+    return @($script:HordeProductionWakerRequires)
+}
+
 function Get-HordeWakerRoles {
     # The roles a target may carry, in the order the watcher serves them.
     return @($script:HordeWakerRoles)
