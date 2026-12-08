@@ -68,7 +68,11 @@ Check (Bad ($policyText.Replace('"D:\\trees\\lib"', '"C:\\code\\lib\\trees"')) "
 Check (Bad ($policyText.Replace('"C:\\code\\app"', '"code\\app"')) "*malformed*") "a relative path is refused"
 Check (Bad ($policyText.Replace('["alpha"]', '["alpha", "alpha"]')) "*offered twice*") "a profile offered twice is refused"
 Check (Bad ($policyText.Replace('"dailySpawnCap": 5', '"dailySpawnCap": 1001')) "*not a whole number from 0 to 1000*") "a daily cap above 1000 is refused as a typo"
-Check (Bad ($policyText.Replace('"dailySpawnCap": 5', '"dailySpawnCap": 99999999999999999999')) "*not a whole number from 0 to 1000*") "a daily cap that overflows is refused, never read as no cap (review of PR #98, F2)"
+$overflowPol = Read-HordeNodePolicyText -Text ($policyText.Replace('"dailySpawnCap": 5', '"dailySpawnCap": 99999999999999999999'))
+Check (Bad ($policyText.Replace('"dailySpawnCap": 5', '"dailySpawnCap": 99999999999999999999')) "*not a whole number from 0 to 1000*") ("a daily cap that overflows is refused, never read as no cap (review of PR #98, F2): " + $overflowPol.reason)
+# T-0543: raw ConvertFrom-Json made 7 read the overflow as a BigInteger, which the schema refused first as an
+# 'integer' problem; the repo's own reader gives a Decimal in both shells, so the cap's own rule speaks.
+Check ($overflowPol.state -eq "unknown" -and $overflowPol.reason -notlike "*integer*") "the overflowing cap is refused by the cap rule, not by the schema's integer check, in either shell (T-0543)"
 $forgedPol = New-HordeKnown -Value ([pscustomobject]@{ repos = $policy.value.repos; profiles = @("alpha"); dailySpawnCap = [decimal]"99999999999999999999" })
 $d = Decide (Resolve @(Ask "ask")) -Pol $forgedPol -Today 500000
 Check (-not $d.allowed -and (Has $d "*not a whole number*starts nothing*")) "a cap that cannot be read refuses the spawn, even if the file reader was bypassed"

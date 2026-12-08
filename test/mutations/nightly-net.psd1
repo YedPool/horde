@@ -61,6 +61,12 @@
         @{ Name = "tip-not-checked-first"
            Find = '    if (-not $r) { return [pscustomobject]@{ state = "flaky"'
            Replace = '    if ($false) { return [pscustomobject]@{ state = "flaky"' }
+        @{ Name = "slot-lost-128-not-retried"
+           Find = 'return ($c -eq 125 -or $c -eq 128)'
+           Replace = 'return ($c -eq 125)' }
+        @{ Name = "slot-lost-timeout-retried"
+           Find = 'if ($null -eq $Run -or $Run.timedOut) { return $false }'
+           Replace = 'if ($null -eq $Run) { return $false }' }
         @{ Name = "base-red-taken-as-green"
            Find = 'if ($r) { return [pscustomobject]@{ state = "base-red"'
            Replace = 'if ($false) { return [pscustomobject]@{ state = "base-red"' }
@@ -80,8 +86,8 @@
            Find = '        if ($null -eq $r) { return [pscustomobject]@{ state = "inconclusive"; sha = ""; runs = $runs; between = @($(if ($lo -ge 0)'
            Replace = '        if ($false) { return [pscustomobject]@{ state = "inconclusive"; sha = ""; runs = $runs; between = @($(if ($lo -ge 0)' }
         @{ Name = "run-cap-ignored"
-           Find = '        if ($runs -ge $MaxRuns) { return'
-           Replace = '        if ($false) { return' }
+           Find = '        if ($runs -ge $MaxRuns) { return [pscustomobject]@{ state = "capped"; sha = ""; runs = $runs; between = @($(if ($lo -ge 0)'
+           Replace = '        if ($false) { return [pscustomobject]@{ state = "capped"; sha = ""; runs = $runs; between = @($(if ($lo -ge 0)' }
         @{ Name = "culprit-off-by-one"
            Find = 'return [pscustomobject]@{ state = "found"; sha = $m[$hi]'
            Replace = 'return [pscustomobject]@{ state = "found"; sha = $m[[math]::Max(0, $hi - 1)]' }
@@ -176,11 +182,11 @@
            Find = '(free memory|commit headroom)'
            Replace = '(free memory)' }
         @{ Name = "unrun-counted-as-run"
-           Find = 'if ($v -cne "unrun" -and $v -cne "skipped") { $n++ }'
-           Replace = 'if ($v -cne "skipped") { $n++ }' }
+           Find = 'if ($v -cne "unrun" -and $v -cne "skipped" -and $v -cne "skip") { $n++ }'
+           Replace = 'if ($v -cne "skipped" -and $v -cne "skip") { $n++ }' }
         @{ Name = "skipped-counted-as-run"
-           Find = 'if ($v -cne "unrun" -and $v -cne "skipped") { $n++ }'
-           Replace = 'if ($v -cne "unrun") { $n++ }' }
+           Find = 'if ($v -cne "unrun" -and $v -cne "skipped" -and $v -cne "skip") { $n++ }'
+           Replace = 'if ($v -cne "unrun" -and $v -cne "skip") { $n++ }' }
         @{ Name = "skipped-stored-as-given"
            Find = 'if ($Verdict -ceq "skip" -or $Verdict -ceq "skipped") { if ($Previous -ceq "red") { return "" } return "skip" }'
            Replace = 'if ($Verdict -ceq "skip") { if ($Previous -ceq "red") { return "" } return "skip" } if ($Verdict -ceq "skipped") { return "green" }' }
@@ -200,8 +206,8 @@
            Find = 'if ($p.ok -eq $true) { continue }'
            Replace = 'if ($false) { continue }' }
         @{ Name = "skipped-compared-as-unrun"
-           Find = 'if ($v -ceq "skipped") { $skipped += $u; continue }'
-           Replace = 'if ($v -ceq "skipped") { $unrun += $u; continue }' }
+           Find = 'if ($v -ceq "skipped") { $skipped += $u; if ($was -ceq "red") { $skippedRed += $u }; continue }'
+           Replace = 'if ($v -ceq "skipped") { $unrun += $u; if ($was -ceq "red") { $skippedRed += $u }; continue }' }
         @{ Name = "skipped-line-dropped"
            Find = 'foreach ($w in @($groups.Keys)) { $lines += ("  SKIPPED " + (@($groups[$w]) -join ", ") + " - " + $w) }'
            Replace = 'foreach ($w in @()) { }' }
@@ -217,5 +223,14 @@
         @{ Name = "holders-not-read"
            Find = '$out += [pscustomobject]@{ name = $m.Groups[1].Value;'
            Replace = 'if ($false) { } $null = [pscustomobject]@{ name = $m.Groups[1].Value;' }
+        @{ Name = "guards-answer-drops-the-stop-line"
+           Find = 'if ($stopLine -ne "") { $text = ($stopLine + "; " + $text) }'
+           Replace = '' }
+        @{ Name = "guards-stop-line-ignores-a-single-stop"
+           Find = '$o.walkStopped -le 0) { return "" }'
+           Replace = '$o.walkStopped -le 1) { return "" }' }
+        @{ Name = "guards-notice-keeps-the-first-700"
+           Find = '$text.Substring($text.Length - 700)'
+           Replace = '$text.Substring(0, 700)' }
     )
 }

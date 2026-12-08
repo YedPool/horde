@@ -128,6 +128,12 @@ $r = Run-Bisect -N 8 -Break 3 -NullAt "m8"
 Check ($r.state -ceq "inconclusive") "a tip that could not be run is inconclusive"
 $r = Run-Bisect -N 8 -Break 3 -NullAt "m4"
 Check ($r.state -ceq "inconclusive" -and "" + $r.between[1] -ceq "m8") "a middle run that did not happen stops the search, saying how far it got"
+# T-0491: A GATE THAT RAN NOTHING (125 slot or memory, 128 not idle nor night) puts the unit back on the queue; nothing else does.
+foreach ($c in @(125, 128)) { Check (Test-HordeNightlySlotLost ([pscustomobject]@{ code = $c; timedOut = $false })) ("T-0491: exit " + $c + " ran nothing, so the unit is tried again") }
+foreach ($c in @(0, 1, 3, 71, 124, 126, 127)) { Check (-not (Test-HordeNightlySlotLost ([pscustomobject]@{ code = $c; timedOut = $false }))) ("T-0491: exit " + $c + " is not tried again") }
+Check (-not (Test-HordeNightlySlotLost ([pscustomobject]@{ code = 125; timedOut = $true }))) "T-0491: a run cut off by its time limit is not tried again"
+Check (-not (Test-HordeNightlySlotLost ([pscustomobject]@{ code = $null; timedOut = $false }))) "T-0491: a run with no exit code is not tried again"
+Check (-not (Test-HordeNightlySlotLost $null)) "T-0491: no run at all is not tried again"
 # T-0465: RED AT LAST NIGHT'S TIP TOO names no merge. 2026-11-11: test-fleet-liveness went red because the box's
 # sessions turned elevated, red at every commit; the bisect took last night's tip as green and named the first
 # merge (PR 494). Last night's tip (-Base) is run again after the tip, and red there means no merge of the day did it.
@@ -156,6 +162,39 @@ $a = Get-HordeNightlyGuardsAnswer -ProcessExit 0 -Lines @('{"exit":0}', "")
 Check ($a.code -eq 0) "trailing blank lines are skipped when finding the last line"
 $a = Get-HordeNightlyGuardsAnswer -ProcessExit 1 -Lines @('{"exit":1,"red":["test-host-names"],"first":"22222222"}')
 Check ($a.code -eq 1 -and $a.state -ceq "RED" -and $a.text -like "*test-host-names*") "process 1, json exit 1: red, with the line kept as text"
+# A WALK THAT STOPPED AT ITS BUDGET (T-0347 round 3) reaches the notice even when the line is cut: two reds and a long report path push the stop note
+# of the second red past character 700, so only the field near the front of the line can carry it.
+$longPath = "C:\very\long\horde\home\merge\nightly\" + ("deep-folder-name\" * 12) + "2026-11-20-yedpool-horde.txt"
+$stopNote = "the merge is named by the open record; this run: not walked past the merge of YedPool/horde#200: this guard's share of the walk's budget (8 of 16 guard runs) is used up (8 runs)"
+$redOne = '{"kind":"red","guard":"test\\test-host-names.ps1","shells":["Windows PowerShell 5.1","PowerShell 7"],"merge":{"pr":"YedPool/horde#100","task":"T-0247","by":"F","mergeSha":"1111111111111111111111111111111111111111"},"note":"the merge is named by the open record, which holds this guard red since 2026-11-18T03:00:00Z","base":"main","walkStopped":"","open":true,"since":"2026-11-18T03:00:00Z"}'
+$redTwo = '{"kind":"red","guard":"test\\test-mutation-specs.ps1","shells":["Windows PowerShell 5.1","PowerShell 7"],"merge":{"pr":"YedPool/horde#100","task":"T-0247","by":"F","mergeSha":"1111111111111111111111111111111111111111"},"note":"' + $stopNote + '","base":"main","walkStopped":"not walked past the merge of YedPool/horde#200","open":true,"since":"2026-11-18T03:00:00Z"}'
+$stopLine = '{"exit":1,"walkStopped":1,"date":"2026-11-20","repos":[{"repo":"yedpool/horde","status":"red","merges":3,"checked":1,"skipped":[],"reds":[' + $redOne + ',' + $redTwo + '],"report":"' + $longPath.Replace("\", "\\") + '","why":""}]}'
+$a = Get-HordeNightlyGuardsAnswer -ProcessExit 1 -Lines @("report lines", $stopLine)
+Check ($stopLine.Length -gt 1200 -and $stopLine.IndexOf("not walked past") -gt 700) "the stop note of the second red lies past character 700 of the -Json line (index $($stopLine.IndexOf('not walked past')) of $($stopLine.Length))"
+Check ($a.code -eq 1 -and $a.state -ceq "RED" -and $a.text -like "A GUARD WALK STOPPED AT ITS BUDGET in 1 red(s): the merge named may no longer be the cause*") "two reds and a long report path: the notice text still says the walk stopped, from the parsed field"
+$a = Get-HordeNightlyGuardsAnswer -ProcessExit 1 -Lines @('{"exit":1,"walkStopped":0,"date":"2026-11-20","repos":[]}')
+Check ($a.code -eq 1 -and $a.text -notlike "*WALK STOPPED*") "walkStopped 0: no word of a stop"
+$a = Get-HordeNightlyGuardsAnswer -ProcessExit 1 -Lines @('{"exit":1,"walkStopped":"1","date":"2026-11-20"}')
+Check ($a.code -eq 1 -and $a.text -notlike "*WALK STOPPED*") "a walkStopped that is not a number is not read as a stop"
+# THROUGH THE REAL WRAPPER (round 4): the real tools\nightly\guards-wrap.ps1 under 5.1 with a stand-in horde that prints the two-red, long-path line above, and the net's own text
+# builder on what the wrapper printed. In round 3 the prefix was only in the answer's .text, which the wrapper never printed, and the net keeps the
+# last 10 lines cut to their last 700 characters, so the notice read as a plain red.
+$wrapDir = Join-Path ([System.IO.Path]::GetTempPath()) ("horde-wrapcheck-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+[void][System.IO.Directory]::CreateDirectory($wrapDir)
+$wrapUtf8 = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText((Join-Path $wrapDir "said.json"), $stopLine, $wrapUtf8)
+[System.IO.File]::WriteAllText((Join-Path $wrapDir "horde.ps1"), "[Console]::Out.WriteLine('stand-in horde'); [Console]::Out.WriteLine([System.IO.File]::ReadAllText((Join-Path `$PSScriptRoot 'said.json')).Trim()); exit 1", $wrapUtf8)
+$wrapPs = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+$wrapOut = @(& $wrapPs -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $root "tools\nightly\guards-wrap.ps1") -Horde (Join-Path $wrapDir "horde.ps1") -Repo "YedPool/horde")
+$wrapExit = $LASTEXITCODE
+$wrapNotice = Get-HordeNightlyGuardsNoticeText -Output ($wrapOut -join "`n")
+Check ($wrapExit -eq 1 -and ("" + $wrapOut[-1]) -ceq "guards-wrap: RED") ("the real wrapper still ends on its state line and exits 1 (" + $wrapExit + ")")
+Check (@($wrapOut | Where-Object { ("" + $_) -clike "guards-wrap: A GUARD WALK STOPPED AT ITS BUDGET in 1 red(s): *" }).Count -eq 1) "the real wrapper prints the stop line as a line of its own"
+Check ($wrapNotice -clike "*A GUARD WALK STOPPED AT ITS BUDGET in 1 red(s)*guards-wrap: RED" -and $wrapNotice.Length -le 700) ("the net's notice text keeps the stop line beside the state, though the -Json line is cut: " + $wrapNotice.Length + " characters")
+[System.IO.File]::WriteAllText((Join-Path $wrapDir "said.json"), '{"exit":1,"walkStopped":0,"date":"2026-11-20","repos":[]}', $wrapUtf8)
+$wrapOut2 = @(& $wrapPs -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $root "tools\nightly\guards-wrap.ps1") -Horde (Join-Path $wrapDir "horde.ps1") -Repo "YedPool/horde")
+Check (@($wrapOut2 | Where-Object { ("" + $_) -clike "*WALK STOPPED*" }).Count -eq 0) "no stop: the wrapper prints no stop line"
+try { Remove-Item -LiteralPath $wrapDir -Recurse -Force -ErrorAction Stop } catch { }
 $a = Get-HordeNightlyGuardsAnswer -ProcessExit 1 -Lines @('{"exit":2,"why":"no clone"}')
 Check ($a.code -eq 2 -and $a.state -ceq "could not run") "process 1 and json exit 2: could not run (not red)"
 $a = Get-HordeNightlyGuardsAnswer -ProcessExit 2 -Lines @('{"exit":0}')
@@ -398,7 +437,8 @@ Check ((@(Get-HordeNightlyRepoOrder -Counts @(968, 2)) -join ",") -ceq "1,0") "t
 Check ((@(Get-HordeNightlyRepoOrder -Counts @(5, 5, 1)) -join ",") -ceq "2,0,1") "ties keep the order given"
 Check (@(Get-HordeNightlyRepoOrder -Counts @()).Count -eq 0) "no repos, no order"
 $vv = @{ "a|ps51" = "unrun"; "a|pwsh7" = "unrun"; "b|ps51" = "green"; "c|ps51" = "red"; "d|ps51" = "hung"; "e|ps51" = "skip" }
-Check ((Get-HordeNightlyRunCount -Verdicts $vv) -eq 4) ("units run counts every verdict but unrun (" + (Get-HordeNightlyRunCount -Verdicts $vv) + ")")
+# T-0562 (review 2): a self-skip ("skip", exit 3) is not a unit that ran, so the count is the green, the red and the hung only.
+Check ((Get-HordeNightlyRunCount -Verdicts $vv) -eq 3) ("units run counts every verdict but unrun and the skips (" + (Get-HordeNightlyRunCount -Verdicts $vv) + ")")
 Check ((Get-HordeNightlyRunCount -Verdicts @{ "a|ps51" = "unrun"; "b|ps51" = "unrun" }) -eq 0) "a night where every gate exited 125 ran 0 units"
 $mrow = [pscustomobject]@{ repo = "Y/h"; tip = "abcdef01"; lastTip = ""; merges = @(); guards = [pscustomobject]@{ state = "not run (no slot or no night)"; text = "" }
     suiteCount = 0; unrunCount = 24; compare = [pscustomobject]@{ newlyRed = @(); stillRed = @(); newRed = @(); fixed = @(); unrun = @() }; culprits = @(); notes = @(); incomplete = "" }
@@ -578,7 +618,7 @@ $calls = Join-Path $PSScriptRoot "calls.txt"
 $n = 1; if (Test-Path -LiteralPath $calls) { $n = @(Get-Content -LiteralPath $calls).Count + 1 }
 Add-Content -LiteralPath $calls -Value ($Script + "|" + $MinFreeGB + "|" + $MinCommitHeadroomGB + "|" + $WaitSeconds)
 [System.IO.File]::WriteAllText($Out, "")
-if ($n -eq 3) { Write-Output ("heavy-slot: running " + $Script + " with 5 GB free, output in " + $Out); Write-Output "heavy-slot: released exit=0"; exit 0 }
+if ($Script -ceq "guards-wrap.ps1") { Write-Output ("heavy-slot: running " + $Script + " with 5 GB free, output in " + $Out); Write-Output "heavy-slot: released exit=0"; exit 0 }
 Write-Output ("heavy-slot: gave up after " + $WaitSeconds + " s waiting for " + $MinFreeGB + " GB of free memory (now 1.1); nothing was run")
 Write-Output "heavy-slot: memory held by alpha, 41 processes, 9.80 GB"
 Write-Output "heavy-slot: memory held by beta, 12 processes, 7.04 GB"
@@ -604,19 +644,22 @@ exit 125
     $callsFile = Join-Path $hn "calls.txt"
     $calls = @(); if (Test-Path -LiteralPath $callsFile) { $calls = @(Get-Content -LiteralPath $callsFile) }
     Check ($nc -eq 0) ("the night ends exit 0 (" + $nc + ")")
-    Check ($calls.Count -eq 7) ("every unit and the guards went to the gate: 2 + 1 + 4 (" + $calls.Count + ")")
+    Check ($calls.Count -eq 13) ("every unit went to the gate twice (T-0491: a gate that ran nothing puts it back on the queue once) and the guards once: 2x2 + 1 + 4x2 (" + $calls.Count + ")")
     $scripts = @($calls | ForEach-Object { ($_ -split '\|')[0] })
-    Check ($calls.Count -ge 3 -and $scripts[0] -ceq "pytest-wrap.ps1" -and $scripts[1] -ceq "pytest-wrap.ps1" -and $scripts[2] -ceq "guards-wrap.ps1") ("the 2-unit repo ran first, though given second (" + ($scripts -join ", ") + ")")
+    # The first pass of every repo, then the second tries (T-0504): the 2-unit repo's 2 first tries, the guards and the
+    # 4 horde first tries, then the pytest repo's 2 second tries, then horde's 4.
+    $pyAt = @(0, 1, 7, 8)
+    Check ($calls.Count -eq 13 -and @($pyAt | Where-Object { $scripts[$_] -cne "pytest-wrap.ps1" }).Count -eq 0 -and $scripts[2] -ceq "guards-wrap.ps1" -and @(@(3..6) + @(9..12) | Where-Object { $scripts[$_] -ceq "pytest-wrap.ps1" -or $scripts[$_] -ceq "guards-wrap.ps1" }).Count -eq 0) ("the 2-unit repo ran first, though given second, and every second try came after every repo's first pass (" + ($scripts -join ", ") + ")")
     # 23:00 is night: the night floors of each kind (core Get-HordeNightlyNightFloors), not -MinFreeGB.
-    Check ($calls.Count -eq 7 -and @($calls[0..1] | Where-Object { ($_ -split '\|')[1] -cne "2.5" -or ($_ -split '\|')[2] -cne "1" }).Count -eq 0) "the pytest gates were given the pytest night floor, 2.5 GB free and 1 GB commit headroom"
-    Check ($calls.Count -eq 7 -and @($calls[2..6] | Where-Object { ($_ -split '\|')[1] -cne "1" -or ($_ -split '\|')[2] -cne "1" }).Count -eq 0) "the guards and the horde units were given 1 GB free and 1 GB commit headroom"
+    Check ($calls.Count -eq 13 -and @($pyAt | Where-Object { ($calls[$_] -split '\|')[1] -cne "2.5" -or ($calls[$_] -split '\|')[2] -cne "1" }).Count -eq 0) "the pytest gates were given the pytest night floor, 2.5 GB free and 1 GB commit headroom"
+    Check ($calls.Count -eq 13 -and @(@(0..12) | Where-Object { $pyAt -notcontains $_ } | Where-Object { ($calls[$_] -split '\|')[1] -cne "1" -or ($calls[$_] -split '\|')[2] -cne "1" }).Count -eq 0) "the guards and the horde units were given 1 GB free and 1 GB commit headroom"
     $waits = @($calls | ForEach-Object { ($_ -split '\|')[3] }) -join ","
-    Check ($waits -ceq "900,120,120,900,120,120,120") ("the wait is short after a memory give-up and normal again after a gate got its memory (" + $waits + ")")
+    Check ($waits -ceq "900,120,120,900,120,120,120,120,120,120,120,120,120") ("the wait is short after a memory give-up and normal again after a gate got its memory (" + $waits + ")")
     $rf = Join-Path $hwr ("reports\" + $night.ToString("yyyy-MM-dd") + ".txt")
     $rtext = $(if (Test-Path -LiteralPath $rf) { [System.IO.File]::ReadAllText($rf) } else { "" })
     Check ($rtext -like "*REPO Fix/Hord*units run: 0, not run (slot, memory or night ran out): 4*") "the horde repo, every unit given up, reports 0 units run"
     Check ($rtext -like "*REPO Fix/Py*units run: 0,*") "and so does the pytest repo"
-    Check ($rtext -like "*MEMORY: 6 slot waits gave up on memory (floor pytest 2.5, horde 1 GB free, 1 GB commit headroom). Held by: alpha 41 processes 9.8 GB, beta 12 processes 7.0 GB, gamma 3 processes 1.3 GB.*") "the report counts the give-ups and names the top 3 holders"
+    Check ($rtext -like "*MEMORY: 12 slot waits gave up on memory (floor pytest 2.5, horde 1 GB free, 1 GB commit headroom). Held by: alpha 41 processes 9.8 GB, beta 12 processes 7.0 GB, gamma 3 processes 1.3 GB.*") "the report counts the give-ups and names the top 3 holders"
     Check ($rtext -like "*guards: green*") "the guards that got their memory ran"
     Check ($rtext -like "*APPS: nothing closed (a suite run*") "a suite run never closes an app, and the report says so"
     $nlog = Join-Path $hwr "nightly.log"
@@ -790,6 +833,414 @@ Write-Output ("heavy-slot: running " + $Script + " with 5 GB free, output in " +
     if (-not [System.Threading.Mutex]::TryOpenExisting($machineClaim, [ref]$probe)) {
         Check ($netSource -like '*if ($NetClaimName -eq "" -and $AtTime -eq "" -and $HeavySlotScript -eq "") { $NetClaimName = "Global\HordeHeavySlot-NetClaim" }*') "a real run takes the machine's claim, a suite run never does"
     } else { $probe.Dispose(); Check ($true) "(the real net is running now: the machine's claim stands, not this suite's)" }
+
+    # A LONG PYTEST NODE ID NAMES NO FILE. Night 2026-11-23: the net FAILED at 05:43 writing a bisect .nodes file named
+    # after the whole node id, 281 characters of path (over MAX_PATH), and no report was written. Here the id is longer
+    # than a file name may be at all (255), so the old naming fails in both shells whatever the long-path setting.
+    $ln = Join-Path $work "long-node"; [void][System.IO.Directory]::CreateDirectory($ln)
+    $lGate = Join-Path $ln "gate.ps1"
+    $longNode = "tests/test_" + ("x" * 120) + ".py::Test" + ("Y" * 80) + "::test_" + ("z" * 100)
+    [System.IO.File]::WriteAllText((Join-Path $ln "exit.txt"), "0")
+    [System.IO.File]::WriteAllText((Join-Path $ln "node.txt"), $longNode)
+    [System.IO.File]::WriteAllText($lGate, @'
+param([string]$Script, [string]$Worktree, [string]$Out, [string]$MinFreeGB, [string]$MinCommitHeadroomGB, [string]$WaitSeconds, [string]$RunSeconds, [string]$ArgsFile)
+$a = @(); if ($ArgsFile -ne "") { $j = [System.IO.File]::ReadAllText($ArgsFile) | ConvertFrom-Json; foreach ($x in $j) { $a += ("" + $x) } }
+Add-Content -LiteralPath (Join-Path $PSScriptRoot "calls.txt") -Value ($Script + " " + ($a -join " "))
+[System.IO.File]::WriteAllText($Out, "")
+$code = [int]([System.IO.File]::ReadAllText((Join-Path $PSScriptRoot "exit.txt")).Trim())
+$m = [array]::IndexOf($a, "-Mode"); $mode = $(if ($m -ge 0) { $a[$m + 1] } else { "" })
+$i = [array]::IndexOf($a, "-NodesFile")
+if ($Script -ceq "guards-wrap.ps1" -or $mode -ceq "flake8") { $code = 0 }
+elseif ($mode -ceq "all" -and $i -ge 0) { $body = $(if ($code -eq 0) { "" } else { [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot "node.txt")) + "`n" }); [System.IO.File]::WriteAllText($a[$i + 1], $body) }
+Write-Output ("heavy-slot: running " + $Script + " with 5 GB free, output in " + $Out)
+Write-Output ("heavy-slot: released exit=" + $code)
+exit $code
+'@)
+    $lorigin = Join-Path $ln "origin"; [void][System.IO.Directory]::CreateDirectory($lorigin)
+    [void](Git $lorigin @("init", "-q", "-b", "main"))
+    [System.IO.File]::WriteAllText((Join-Path $lorigin "a.txt"), "base")
+    [void](Git $lorigin @("add", "-A")); [void](Git $lorigin @("commit", "-q", "-m", "base"))
+    $lwr = Join-Path $ln "wr"
+    & git.exe clone -q $lorigin (Join-Path $lwr "Fix__Ln\tree"); if ($LASTEXITCODE -ne 0) { throw "clone failed" }
+    $lArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $root "tools\NightlyNet.ps1"), "-AtTime", (Get-Date).Date.AddHours(23).ToString("s"), "-NoTell", "-BisectReserveMinutes", "30", "-CoverageFloorPercent", "0",
+        "-WorkRoot", $lwr, "-HeavySlotScript", $lGate, "-RunSeconds", "60", "-LongRunSeconds", "60", "-Repos", "Fix/Ln:pytest:main")
+    $o = @(& $exe @($lArgs + @("-MutexName", ("Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N")))))
+    Check ($LASTEXITCODE -eq 0) ("long node: the first night is green (" + $LASTEXITCODE + ")")
+    foreach ($n in @("one", "two")) { [System.IO.File]::WriteAllText((Join-Path $lorigin ($n + ".txt")), $n); [void](Git $lorigin @("add", "-A")); [void](Git $lorigin @("commit", "-q", "-m", $n)) }
+    [System.IO.File]::WriteAllText((Join-Path $ln "exit.txt"), "1")
+    $o = @(& $exe @($lArgs + @("-MutexName", ("Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N")))))
+    $lLog = [System.IO.File]::ReadAllText((Join-Path $lwr "nightly.log"))
+    $lTail = $lLog.Substring([Math]::Max(0, $lLog.LastIndexOf("window open")))
+    Check ($lTail -notlike "*the nightly net FAILED*") ("long node: the second night does not fail on the file name (" + (@($lTail -split "`n" | Where-Object { $_ -like "*FAILED*" }) -join " | ") + ")")
+    Check ($lTail -like ("* bisect pytest-node|" + $longNode + " -> *")) "long node: the bisect of the long node ran and logged its verdict under the full id"
+    Check ($lTail -like "*report written: *") "long node: and the report is written"
+    $lFiles = @(Get-ChildItem -LiteralPath (Join-Path $lwr "runs") -Recurse -File)
+    $lLong = @($lFiles | Where-Object { $_.Name.Length -gt 100 })
+    Check ($lFiles.Count -gt 0 -and $lLong.Count -eq 0) ("long node: no run file is named longer than 100 characters (" + $lFiles.Count + " files, longest " + (@($lFiles | ForEach-Object { $_.Name.Length } | Sort-Object -Descending) | Select-Object -First 1) + ")")
+    $lNodeFiles = @($lFiles | Where-Object { $_.Name -like "*-bisect-*.nodes" })
+    Check ($lNodeFiles.Count -ge 1 -and @($lNodeFiles | Where-Object { [System.IO.File]::ReadAllText($_.FullName).Trim() -cne $longNode }).Count -eq 0) ("long node: each bisect .nodes file holds the full node id (" + $lNodeFiles.Count + " files)")
+    $lShort = @($lNodeFiles | ForEach-Object { $_.Name } | Sort-Object -Unique)
+    Check ($lShort.Count -eq $lNodeFiles.Count) "long node: and the short names do not collide"
+    # The stem itself: a tag that fits is unchanged; a long one is cut to the limit with a hash of the WHOLE tag, so two
+    # ids that differ only past the cut get different files, and the same id always the same file.
+    Check ((Get-HordeNightlyFileStem "Fix_Ln-pytest-all") -ceq "Fix_Ln-pytest-all") "stem: a short tag keeps its name"
+    $stA = Get-HordeNightlyFileStem ("R-bisect-12345678-pytest-node|" + $longNode)
+    $stB = Get-HordeNightlyFileStem ("R-bisect-12345678-pytest-node|" + $longNode + "x")
+    Check ($stA.Length -le 80 -and $stA -like "R-bisect-12345678-pytest-node_tests_*") ("stem: a long tag is at most 80 characters and keeps its readable start (" + $stA + ")")
+    Check ($stA -cne $stB) "stem: two long tags that differ only past the cut get different names"
+    Check ($stA -ceq (Get-HordeNightlyFileStem ("R-bisect-12345678-pytest-node|" + $longNode))) "stem: the same tag always gives the same name"
+
+    # T-0491: A UNIT WHOSE SLOT WAIT GAVE UP GOES BACK ON THE END OF THE QUEUE, through the real tool. 2026-11-16: a review
+    # batch held the slot from 21:56, Universal pytest-all gave up at 22:16 (125) and was never tried again. This gate
+    # gives up (125) the FIRST time it is asked for each run, then runs it green; the guards always run.
+    $qn = Join-Path $work "requeue"; [void][System.IO.Directory]::CreateDirectory($qn)
+    $qGate = Join-Path $qn "gate.ps1"
+    [System.IO.File]::WriteAllText($qGate, @'
+param([string]$Script, [string]$Worktree, [string]$Out, [string]$MinFreeGB, [string]$MinCommitHeadroomGB, [string]$WaitSeconds, [string]$RunSeconds, [string]$ArgsFile)
+$a = @(); if ($ArgsFile -ne "") { $j = [System.IO.File]::ReadAllText($ArgsFile) | ConvertFrom-Json; foreach ($x in $j) { $a += ("" + $x) } }
+$key = $Script + " " + ($a -join " ")
+$seenF = Join-Path $PSScriptRoot "seen.txt"
+$seen = @(); if (Test-Path -LiteralPath $seenF) { $seen = @(Get-Content -LiteralPath $seenF) }
+Add-Content -LiteralPath $seenF -Value $key
+[System.IO.File]::WriteAllText($Out, "")
+if ($Script -cne "guards-wrap.ps1" -and -not ($seen -ccontains $key)) { Write-Output "heavy-slot: gave up after 1 s waiting for the slot; nothing was run"; Write-Output "heavy-slot: released exit=125"; exit 125 }
+$i = [array]::IndexOf($a, "-NodesFile"); if ($i -ge 0) { [System.IO.File]::WriteAllText($a[$i + 1], "") }
+Write-Output ("heavy-slot: running " + $Script + " with 5 GB free, output in " + $Out); Write-Output "heavy-slot: released exit=0"; exit 0
+'@)
+    $qorigin = Join-Path $qn "horigin"; [void][System.IO.Directory]::CreateDirectory((Join-Path $qorigin "test\lib"))
+    [void](Git $qorigin @("init", "-q", "-b", "main"))
+    [System.IO.File]::WriteAllText((Join-Path $qorigin "test\lib\SuiteFiles.ps1"), "function Get-HordeSuiteFiles { param([string]`$Root) return @(Get-ChildItem -LiteralPath (Join-Path `$Root 'test') -Filter 'test-*.ps1' | Sort-Object Name) }`r`nfunction Get-HordeMachineBoundSuites { return @() }`r`n")
+    [System.IO.File]::WriteAllText((Join-Path $qorigin "test\test-a.ps1"), "exit 0`r`n")
+    [void](Git $qorigin @("add", "-A")); [void](Git $qorigin @("commit", "-q", "-m", "base"))
+    $qwr = Join-Path $qn "wr"
+    & git.exe clone -q $qorigin (Join-Path $qwr "Fix__Hq\tree"); if ($LASTEXITCODE -ne 0) { throw "clone failed" }
+    & git.exe clone -q $origin (Join-Path $qwr "Fix__Pq\tree"); if ($LASTEXITCODE -ne 0) { throw "clone failed" }
+    $qNight = (Get-Date).Date.AddHours(23)
+    $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\NightlyNet.ps1") -AtTime $qNight.ToString("s") -NoTell -BisectReserveMinutes 0 -CoverageFloorPercent 0 -MutexName ("Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N")) -WorkRoot $qwr -HeavySlotScript $qGate -RunSeconds 60 -LongRunSeconds 60 -Repos "Fix/Hq:horde:main,Fix/Pq:pytest:main")
+    $qc = $LASTEXITCODE
+    $qSeen = @(); if (Test-Path -LiteralPath (Join-Path $qn "seen.txt")) { $qSeen = @(Get-Content -LiteralPath (Join-Path $qn "seen.txt")) }
+    $qScripts = @($qSeen | ForEach-Object { ($_ -split ' ', 2)[0] })
+    $qrf = Join-Path $qwr ("reports\" + $qNight.ToString("yyyy-MM-dd") + ".txt")
+    $qr = $(if (Test-Path -LiteralPath $qrf) { [System.IO.File]::ReadAllText($qrf) } else { "" })
+    $ql = $(if (Test-Path -LiteralPath (Join-Path $qwr "nightly.log")) { [System.IO.File]::ReadAllText((Join-Path $qwr "nightly.log")) } else { "" })
+    Check ($qc -eq 0) ("T-0491: the night ends exit 0 (" + $qc + ")")
+    $pyAll = @(for ($k = 0; $k -lt $qSeen.Count; $k++) { if ($qSeen[$k] -like "pytest-wrap.ps1 *-Mode all*") { $k } })
+    $flake = @(for ($k = 0; $k -lt $qSeen.Count; $k++) { if ($qSeen[$k] -like "pytest-wrap.ps1 *-Mode flake8*") { $k } })
+    Check ($pyAll.Count -eq 2 -and $flake.Count -eq 2) ("T-0491: pytest-all and flake8 that gave up were each tried again, once (" + $pyAll.Count + ", " + $flake.Count + ")")
+    Check ($pyAll.Count -eq 2 -and $flake.Count -ge 1 -and $pyAll[1] -gt $flake[0]) ("T-0491: pytest-all's second try comes after the rest of the queue, not at once (" + ($qScripts -join ", ") + ")")
+    Check ($ql -like "*Fix/Pq pytest-all gave up waiting for the slot (exit 125): back on the end of the night's queue*") "T-0491: the log says pytest-all went back on the queue"
+    Check ($ql -like "*Fix/Hq test/test-a.ps1|ps51 gave up waiting for the slot (exit 125): back on the end of the night's queue*") "T-0491: and so for a suite"
+    Check ($qr -like "*REPO Fix/Pq*not run (slot, memory or night ran out): 0*" -and $qr -like "*REPO Fix/Hq*not run (slot, memory or night ran out): 0*") "T-0491: every unit ran on its second try, so none is reported not run"
+    Check ($qr -notlike "*the pytest run did not complete*") "T-0491: and the pytest run is not reported incomplete"
+    # T-0504: THE SECOND TRY COMES AFTER EVERY REPO'S FIRST PASS, not at the end of its own repo's queue. Nights 11-20 and
+    # 11-21: Universal pytest-all gave up on memory at 22:16, was tried again 4 minutes later behind its own 1 other unit
+    # with the memory still held, and gave up again; horde's 480 units ran after it. Fix/Hq runs first here (2 units each,
+    # ties in the order given), so its suites' second tries must come after Fix/Pq's first tries.
+    $hqA = @(for ($k = 0; $k -lt $qSeen.Count; $k++) { if ($qSeen[$k] -like "*test-a.ps1*") { $k } })
+    Check ($hqA.Count -eq 4) ("T-0504: each Fix/Hq suite was asked for twice, a give-up and a second try (" + $hqA.Count + ")")
+    Check ($hqA.Count -eq 4 -and $pyAll.Count -ge 1 -and $flake.Count -ge 1 -and $hqA[2] -gt $pyAll[0] -and $hqA[2] -gt $flake[0]) ("T-0504: a suite's second try comes after the other repo's first tries, not right behind its own repo (" + ($qScripts -join ", ") + ")")
+    # Sent back, but the queue ends (a STOP, made by this gate in the net's work folder, its working directory) before
+    # pytest-all's second try: it is counted NOT RUN, never dropped from the count.
+    $sGate = Join-Path $qn "stop-gate.ps1"
+    [System.IO.File]::WriteAllText($sGate, @'
+param([string]$Script, [string]$Worktree, [string]$Out, [string]$MinFreeGB, [string]$MinCommitHeadroomGB, [string]$WaitSeconds, [string]$RunSeconds, [string]$ArgsFile)
+[System.IO.File]::WriteAllText($Out, "")
+[System.IO.File]::WriteAllText((Join-Path (Get-Location).Path "STOP"), "")
+Write-Output "heavy-slot: gave up after 1 s waiting for the slot; nothing was run"; Write-Output "heavy-slot: released exit=125"; exit 125
+'@)
+    $swr = Join-Path $qn "wr-stop"
+    & git.exe clone -q $origin (Join-Path $swr "Fix__Ps\tree"); if ($LASTEXITCODE -ne 0) { throw "clone failed" }
+    $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\NightlyNet.ps1") -AtTime $qNight.ToString("s") -NoTell -BisectReserveMinutes 0 -CoverageFloorPercent 0 -MutexName ("Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N")) -WorkRoot $swr -HeavySlotScript $sGate -RunSeconds 60 -LongRunSeconds 60 -Repos "Fix/Ps:pytest:main")
+    $srf = Join-Path $swr ("reports\" + $qNight.ToString("yyyy-MM-dd") + ".txt")
+    $sr = $(if (Test-Path -LiteralPath $srf) { [System.IO.File]::ReadAllText($srf) } else { "" })
+    Check ($sr -like "*REPO Fix/Ps*not run (slot, memory or night ran out): 2*") ("T-0491: pytest-all sent back whose second try never came is counted not run, with flake8 (" + (@($sr -split "`n" | Where-Object { $_ -like "*not run*" }) -join " | ") + ")")
+
+    # T-0514 (b): A UNIT THAT NO LONGER FITS IS SKIPPED, NOT A BREAK THAT DROPS EVERY UNIT BEHIND IT. Night 2026-11-22:
+    # Universal's pytest-all (3600 s, never fitted down) no longer fitted, and the queue's break dropped flake8-critical
+    # behind it, which would have fitted. Here the slot wait is set so about 1800 s of the night are left when the queue
+    # starts: too few for a 3600 s pytest-all, plenty for a 60 s flake8.
+    $fn = Join-Path $work "nofit"; [void][System.IO.Directory]::CreateDirectory($fn)
+    $fGate = Join-Path $fn "gate.ps1"
+    [System.IO.File]::WriteAllText($fGate, @'
+param([string]$Script, [string]$Worktree, [string]$Out, [string]$MinFreeGB, [string]$MinCommitHeadroomGB, [string]$WaitSeconds, [string]$RunSeconds, [string]$ArgsFile)
+$a = @(); if ($ArgsFile -ne "") { $j = [System.IO.File]::ReadAllText($ArgsFile) | ConvertFrom-Json; foreach ($x in $j) { $a += ("" + $x) } }
+Add-Content -LiteralPath (Join-Path $PSScriptRoot "seen.txt") -Value ($Script + " " + ($a -join " "))
+[System.IO.File]::WriteAllText($Out, "")
+$i = [array]::IndexOf($a, "-NodesFile"); if ($i -ge 0) { [System.IO.File]::WriteAllText($a[$i + 1], "") }
+Write-Output ("heavy-slot: running " + $Script + " with 5 GB free, output in " + $Out); Write-Output "heavy-slot: released exit=0"; exit 0
+'@)
+    $fwr = Join-Path $fn "wr"
+    & git.exe clone -q $origin (Join-Path $fwr "Fix__Pf\tree"); if ($LASTEXITCODE -ne 0) { throw "clone failed" }
+    $fWait = [int][math]::Floor(((Get-HordeNightlyRunCutoff -Now $qNight) - (Get-Date)).TotalSeconds) - 1800
+    $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\NightlyNet.ps1") -AtTime $qNight.ToString("s") -NoTell -BisectReserveMinutes 0 -CoverageFloorPercent 0 -MutexName ("Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N")) -WorkRoot $fwr -HeavySlotScript $fGate -SlotWaitSeconds $fWait -RunSeconds 60 -LongRunSeconds 3600 -MinFitSeconds 60 -Repos "Fix/Pf:pytest:main")
+    $fc = $LASTEXITCODE
+    $fSeen = @(); if (Test-Path -LiteralPath (Join-Path $fn "seen.txt")) { $fSeen = @(Get-Content -LiteralPath (Join-Path $fn "seen.txt")) }
+    $frf = Join-Path $fwr ("reports\" + $qNight.ToString("yyyy-MM-dd") + ".txt")
+    $fr = $(if (Test-Path -LiteralPath $frf) { [System.IO.File]::ReadAllText($frf) } else { "" })
+    $fl = $(if (Test-Path -LiteralPath (Join-Path $fwr "nightly.log")) { [System.IO.File]::ReadAllText((Join-Path $fwr "nightly.log")) } else { "" })
+    Check ($fc -eq 0) ("T-0514: the night ends exit 0 (" + $fc + ")")
+    Check (@($fSeen | Where-Object { $_ -like "pytest-wrap.ps1 *-Mode all*" }).Count -eq 0) ("T-0514: pytest-all, which no longer fits, is not started (" + ($fSeen -join " | ") + ")")
+    Check (@($fSeen | Where-Object { $_ -like "pytest-wrap.ps1 *-Mode flake8*" }).Count -eq 1) ("T-0514: flake8-critical behind it, which fits, still runs (" + ($fSeen -join " | ") + ")")
+    Check ($fl -like "*Fix/Pf pytest-all -> not tried, the night has no room for it (needs 3600 s, *") "T-0514: the log says pytest-all was not tried and why"
+    Check ($fl -like "*Fix/Pf flake8-critical -> green*") "T-0514: and flake8-critical's verdict is logged"
+    Check ($fr -like "*REPO Fix/Pf*not run (slot, memory or night ran out): 1*") ("T-0514: the pytest-all never tried is counted not run, never dropped (" + (@($fr -split "`n" | Where-Object { $_ -like "*not run*" }) -join " | ") + ")")
+    Check ($fr -like "*INCOMPLETE: the night ran out before every unit ran*") "T-0514: and the night is reported incomplete, because the night ran out"
+
+    # T-0514 (c): EVERY UNIT NOT TRIED GETS A LINE SAYING WHY. The STOP night above ended with flake8-critical never asked
+    # for and pytest-all's second try never come; nightly.log said nothing about either (nights 11-20 to 11-22 the same).
+    $sl = $(if (Test-Path -LiteralPath (Join-Path $swr "nightly.log")) { [System.IO.File]::ReadAllText((Join-Path $swr "nightly.log")) } else { "" })
+    Check ($sl -like "*Fix/Ps flake8-critical -> not run, STOP file seen*") "T-0514 (c): a unit the STOP kept from its turn is logged not run, with the reason"
+    Check ($sl -like "*Fix/Ps pytest-all -> not run, it gave up waiting for the slot and its second try never came: STOP file seen*") "T-0514 (c): and pytest-all sent back whose second try never came, with the reason"
+    Check (@([regex]::Matches($fl, 'Fix/Pf pytest-all -> not ')).Count -eq 1) "T-0514 (c): a unit already logged not tried (no room) is not logged twice"
+
+    # T-0514 (a): A MEMORY GIVE-UP IS TRIED AGAIN AS SOON AS A GATE GETS ITS MEMORY, not only after every repo's first
+    # pass. Nights 11-20 to 11-22: Universal pytest-all gave up on memory early; memory came back within the hour, but its
+    # second try waited behind horde's 480 units and the night ran out first. This gate gives up on memory for the first
+    # pytest-all only; the next gate (flake8) gets its memory, so pytest-all must run again before Fix/Bm's suites.
+    $an = Join-Path $work "memback"; [void][System.IO.Directory]::CreateDirectory($an)
+    $aGate = Join-Path $an "gate.ps1"
+    [System.IO.File]::WriteAllText($aGate, @'
+param([string]$Script, [string]$Worktree, [string]$Out, [string]$MinFreeGB, [string]$MinCommitHeadroomGB, [string]$WaitSeconds, [string]$RunSeconds, [string]$ArgsFile)
+$a = @(); if ($ArgsFile -ne "") { $j = [System.IO.File]::ReadAllText($ArgsFile) | ConvertFrom-Json; foreach ($x in $j) { $a += ("" + $x) } }
+$key = $Script + " " + ($a -join " ")
+$seenF = Join-Path $PSScriptRoot "seen.txt"
+$seen = @(); if (Test-Path -LiteralPath $seenF) { $seen = @(Get-Content -LiteralPath $seenF) }
+Add-Content -LiteralPath $seenF -Value $key
+[System.IO.File]::WriteAllText($Out, "")
+if ($key -like "pytest-wrap.ps1 *-Mode all*" -and @($seen | Where-Object { $_ -like "pytest-wrap.ps1 *-Mode all*" }).Count -eq 0) { Write-Output "heavy-slot: gave up after 1 s waiting for 2.5 GB of free memory (now 1.90); nothing was run"; Write-Output "heavy-slot: released exit=125"; exit 125 }
+$i = [array]::IndexOf($a, "-NodesFile"); if ($i -ge 0) { [System.IO.File]::WriteAllText($a[$i + 1], "") }
+Write-Output ("heavy-slot: running " + $Script + " with 5 GB free, output in " + $Out); Write-Output "heavy-slot: released exit=0"; exit 0
+'@)
+    $awr = Join-Path $an "wr"
+    & git.exe clone -q $origin (Join-Path $awr "Fix__Am\tree"); if ($LASTEXITCODE -ne 0) { throw "clone failed" }
+    & git.exe clone -q $qorigin (Join-Path $awr "Fix__Bm\tree"); if ($LASTEXITCODE -ne 0) { throw "clone failed" }
+    $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\NightlyNet.ps1") -AtTime $qNight.ToString("s") -NoTell -BisectReserveMinutes 0 -CoverageFloorPercent 0 -MutexName ("Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N")) -WorkRoot $awr -HeavySlotScript $aGate -RunSeconds 60 -LongRunSeconds 60 -Repos "Fix/Am:pytest:main,Fix/Bm:horde:main")
+    $ac = $LASTEXITCODE
+    $aSeen = @(); if (Test-Path -LiteralPath (Join-Path $an "seen.txt")) { $aSeen = @(Get-Content -LiteralPath (Join-Path $an "seen.txt")) }
+    $aAll = @(for ($k = 0; $k -lt $aSeen.Count; $k++) { if ($aSeen[$k] -like "pytest-wrap.ps1 *-Mode all*") { $k } })
+    $aFl = @(for ($k = 0; $k -lt $aSeen.Count; $k++) { if ($aSeen[$k] -like "pytest-wrap.ps1 *-Mode flake8*") { $k } })
+    $aBm = @(for ($k = 0; $k -lt $aSeen.Count; $k++) { if ($aSeen[$k] -like "*test-a.ps1*") { $k } })
+    $aLog = $(if (Test-Path -LiteralPath (Join-Path $awr "nightly.log")) { [System.IO.File]::ReadAllText((Join-Path $awr "nightly.log")) } else { "" })
+    $arf = Join-Path $awr ("reports\" + $qNight.ToString("yyyy-MM-dd") + ".txt")
+    $ar = $(if (Test-Path -LiteralPath $arf) { [System.IO.File]::ReadAllText($arf) } else { "" })
+    Check ($ac -eq 0) ("T-0514 (a): the night ends exit 0 (" + $ac + ")")
+    Check ($aAll.Count -eq 2 -and $aFl.Count -eq 1 -and $aBm.Count -ge 1 -and $aFl[0] -lt $aBm[0]) ("T-0514 (a): Fix/Am runs first, pytest-all twice (" + (@($aSeen | ForEach-Object { ($_ -split ' ', 2)[0] + $(if ($_ -like "*-Mode all*") { ":all" } elseif ($_ -like "*-Mode flake8*") { ":flake8" } elseif ($_ -like "*test-a.ps1*") { ":test-a" } else { "" }) }) -join ", ") + ")")
+    $aGw = @(for ($k = 0; $k -lt $aSeen.Count; $k++) { if ($aSeen[$k] -like "guards-wrap.ps1*") { $k } })
+    Check ($aAll.Count -eq 2 -and $aBm.Count -ge 1 -and $aGw.Count -ge 1 -and $aAll[1] -gt $aFl[0] -and $aAll[1] -lt $aGw[0] -and $aAll[1] -lt $aBm[0]) "T-0514 (a): pytest-all's memory give-up is tried again as soon as flake8's gate got its memory, before the other repo's guards and suites"
+    Check ($aLog -like "*Fix/Am pytest-all: a gate got its memory, so it is tried again now*") "T-0514 (a): the log says so"
+    Check ($ar -like "*REPO Fix/Am*not run (slot, memory or night ran out): 0*" -and $ar -like "*REPO Fix/Bm*not run (slot, memory or night ran out): 0*") "T-0514 (a): and every unit ran"
+
+    # T-0514 (c), BISECTS: A BISECT STEP THAT DID NOT RUN SAYS SO, AND ITS RUNS ARE THE RUNS THAT HAPPENED. Night 11-25: 12
+    # Universal bisects, 7 whose gates gave up on memory and 5 stopped by the clock at 05:48:24 without a line; every one
+    # said "inconclusive in 1 runs", with 0 run. Two nights each: the first green, the second with one node red.
+    $bc = Join-Path $work "bisect-notrun"; [void][System.IO.Directory]::CreateDirectory($bc)
+    $bcGate = Join-Path $bc "gate.ps1"
+    [System.IO.File]::WriteAllText($bcGate, @'
+param([string]$Script, [string]$Worktree, [string]$Out, [string]$MinFreeGB, [string]$MinCommitHeadroomGB, [string]$WaitSeconds, [string]$RunSeconds, [string]$ArgsFile)
+$a = @(); if ($ArgsFile -ne "") { $j = [System.IO.File]::ReadAllText($ArgsFile) | ConvertFrom-Json; foreach ($x in $j) { $a += ("" + $x) } }
+Add-Content -LiteralPath (Join-Path $PSScriptRoot "calls.txt") -Value ($Script + " " + ($a -join " "))
+[System.IO.File]::WriteAllText($Out, "")
+$code = [int]([System.IO.File]::ReadAllText((Join-Path $PSScriptRoot "exit.txt")).Trim())
+$m = [array]::IndexOf($a, "-Mode"); $mode = $(if ($m -ge 0) { $a[$m + 1] } else { "" })
+$i = [array]::IndexOf($a, "-NodesFile")
+if ($mode -ceq "flake8") { $code = 0 }
+elseif ($mode -ceq "all" -and $i -ge 0) { $body = $(if ($code -eq 0) { "" } else { "tests/test_b.py::test_c`n" }); [System.IO.File]::WriteAllText($a[$i + 1], $body) }
+elseif (Test-Path -LiteralPath (Join-Path $PSScriptRoot "giveup.txt")) { Write-Output "heavy-slot: gave up after 1 s waiting for 2.5 GB of free memory (now 1.90); nothing was run"; Write-Output "heavy-slot: released exit=125"; exit 125 }
+Write-Output ("heavy-slot: running " + $Script + " with 5 GB free, output in " + $Out)
+Write-Output ("heavy-slot: released exit=" + $code)
+exit $code
+'@)
+    function Invoke-BisectNotRunNight { param([string]$Name, [string[]]$Night2Args, [switch]$GiveUp)
+        $dir = Join-Path $bc $Name; [void][System.IO.Directory]::CreateDirectory($dir)
+        $org = Join-Path $dir "origin"; [void][System.IO.Directory]::CreateDirectory($org)
+        [void](Git $org @("init", "-q", "-b", "main")); [System.IO.File]::WriteAllText((Join-Path $org "a.txt"), "base"); [void](Git $org @("add", "-A")); [void](Git $org @("commit", "-q", "-m", "base"))
+        $wr = Join-Path $dir "wr"
+        & git.exe clone -q $org (Join-Path $wr ("Fix__" + $Name + "\tree")); if ($LASTEXITCODE -ne 0) { throw "clone failed" }
+        $base = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $root "tools\NightlyNet.ps1"), "-AtTime", $qNight.ToString("s"), "-NoTell", "-CoverageFloorPercent", "0", "-WorkRoot", $wr, "-HeavySlotScript", $bcGate, "-Repos", ("Fix/" + $Name + ":pytest:main"))
+        if (Test-Path -LiteralPath (Join-Path $bc "giveup.txt")) { Remove-Item -LiteralPath (Join-Path $bc "giveup.txt") -Force }
+        [System.IO.File]::WriteAllText((Join-Path $bc "exit.txt"), "0")
+        [void]@(& $exe @($base + @("-BisectReserveMinutes", "0", "-RunSeconds", "60", "-LongRunSeconds", "60", "-MutexName", ("Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N")))))
+        foreach ($n in @("one", "two")) { [System.IO.File]::WriteAllText((Join-Path $org ($n + ".txt")), $n); [void](Git $org @("add", "-A")); [void](Git $org @("commit", "-q", "-m", $n)) }
+        [System.IO.File]::WriteAllText((Join-Path $bc "exit.txt"), "1")
+        if ($GiveUp) { [System.IO.File]::WriteAllText((Join-Path $bc "giveup.txt"), "") }
+        [void]@(& $exe @($base + $Night2Args + @("-MutexName", ("Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N")))))
+        $log = [System.IO.File]::ReadAllText((Join-Path $wr "nightly.log"))
+        return $log.Substring([Math]::Max(0, $log.LastIndexOf("window open")))
+    }
+    $gNight = Invoke-BisectNotRunNight -Name "Bg" -GiveUp -Night2Args @("-BisectReserveMinutes", "30", "-RunSeconds", "60", "-LongRunSeconds", "60")
+    Check ($gNight -like "*Fix/Bg bisect pytest-node|tests/test_b.py::test_c at ???????? not run: the gate gave up waiting for memory (exit 125)*") ("T-0514 (c): a bisect step whose gate gave up on memory says so (" + (@($gNight -split "`n" | Where-Object { $_ -like "*bisect*" }) -join " | ") + ")")
+    Check ($gNight -like "*Fix/Bg bisect pytest-node|tests/test_b.py::test_c -> inconclusive  in 0 runs*") "T-0514 (c): and counts 0 runs, not 1"
+    $kWait = [int][math]::Floor(((Get-HordeNightlyRunCutoff -Now $qNight) - (Get-Date)).TotalSeconds) - 1800
+    $kNight = Invoke-BisectNotRunNight -Name "Bk" -Night2Args @("-BisectReserveMinutes", "0", "-RunSeconds", "1800", "-LongRunSeconds", "60", "-MinFitSeconds", "60", "-SlotWaitSeconds", ("" + $kWait))
+    Check ($kNight -like "*Fix/Bk bisect pytest-node|tests/test_b.py::test_c at ???????? not run: the night has no room for it (needs 1800 s*") ("T-0514 (c): a bisect step the clock stopped says so (" + (@($kNight -split "`n" | Where-Object { $_ -like "*bisect*" }) -join " | ") + ")")
+    Check ($kNight -like "*Fix/Bk bisect pytest-node|tests/test_b.py::test_c -> inconclusive  in 0 runs*") "T-0514 (c): and counts 0 runs, not 1"
+
+    # T-0538: pytest-all LOGS ITS OWN VERDICT LINE like every other unit (T-0519: nightly.log said nothing when it finished, so
+    # a reader could not see that it passed or how long it took). Same gate as the bisect nights above: exit.txt 0 = no red
+    # node, 1 = one red node. The run-level verdict stays green either way; only the log line differs.
+    function Invoke-PytestAllLineNight { param([string]$Name, [string]$Exit)
+        $dir = Join-Path $bc $Name; [void][System.IO.Directory]::CreateDirectory($dir)
+        $org = Join-Path $dir "origin"; [void][System.IO.Directory]::CreateDirectory($org)
+        [void](Git $org @("init", "-q", "-b", "main")); [System.IO.File]::WriteAllText((Join-Path $org "a.txt"), "base"); [void](Git $org @("add", "-A")); [void](Git $org @("commit", "-q", "-m", "base"))
+        $wr = Join-Path $dir "wr"
+        & git.exe clone -q $org (Join-Path $wr ("Fix__" + $Name + "\tree")); if ($LASTEXITCODE -ne 0) { throw "clone failed" }
+        [System.IO.File]::WriteAllText((Join-Path $bc "exit.txt"), $Exit)
+        if (Test-Path -LiteralPath (Join-Path $bc "giveup.txt")) { Remove-Item -LiteralPath (Join-Path $bc "giveup.txt") -Force }
+        [void]@(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\NightlyNet.ps1") -AtTime $qNight.ToString("s") -NoTell -CoverageFloorPercent 0 -WorkRoot $wr -HeavySlotScript $bcGate -Repos ("Fix/" + $Name + ":pytest:main") -BisectReserveMinutes 0 -RunSeconds 60 -LongRunSeconds 60 -MutexName ("Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N")))
+        return [System.IO.File]::ReadAllText((Join-Path $wr "nightly.log"))
+    }
+    $tg = Invoke-PytestAllLineNight -Name "Tg" -Exit "0"
+    Check ($tg -match 'Fix/Tg pytest-all -> green in \d+ s\r?\n') ("T-0538: a pytest-all with no red node logs 'pytest-all -> green in N s' (" + (@($tg -split "`n" | Where-Object { $_ -like "*pytest-all*" }) -join " | ") + ")")
+    $tr = Invoke-PytestAllLineNight -Name "Tr" -Exit "1"
+    Check ($tr -match 'Fix/Tr pytest-all -> finished in \d+ s, 1 nodes red\r?\n') ("T-0538: a pytest-all with red nodes logs 'finished in N s, K nodes red' (" + (@($tr -split "`n" | Where-Object { $_ -like "*pytest-all*" }) -join " | ") + ")")
+    Check ($tr -notlike "*Fix/Tr pytest-all -> green*") "T-0538: and does not say green when a node is red"
+
+    # T-0562: THE NIGHT POSTS A postmerge-net COMMIT STATUS ON EACH TESTED SHA, through the real tool, with a stand-in sender
+    # (a script that records what it was asked, so no night here ever reaches GitHub). The release gate reads these statuses.
+    $stPlant = "PLANTED-STATUS-TOKEN-7f3a9c"
+    function Invoke-StatusNight { param([string]$Name, [string]$Exit = "0", [string]$Token = "", [switch]$Throwing, [switch]$NoSenderArg, [switch]$NoDir, [string[]]$More = @(), [string]$At = "", [string]$Mutex = "", [switch]$BlockReport, [switch]$BlockState, [switch]$DropAccepted)
+        $dir = Join-Path $bc ("st-" + $Name); [void][System.IO.Directory]::CreateDirectory($dir)
+        $org = Join-Path $dir "origin"; [void][System.IO.Directory]::CreateDirectory($org)
+        [void](Git $org @("init", "-q", "-b", "main")); [System.IO.File]::WriteAllText((Join-Path $org "a.txt"), "base"); [void](Git $org @("add", "-A")); [void](Git $org @("commit", "-q", "-m", "base"))
+        $wr = Join-Path $dir "wr"
+        & git.exe clone -q $org (Join-Path $wr ("Fix__" + $Name + "\tree")); if ($LASTEXITCODE -ne 0) { throw "clone failed" }
+        $tdir = Join-Path $dir "secrets"; [void][System.IO.Directory]::CreateDirectory($tdir)
+        if ($Token -ne "") { [System.IO.File]::WriteAllText((Join-Path $tdir "github-status.fix.token"), $Token) }
+        $sender = Join-Path $dir "sender.ps1"
+        $rfPath = Join-Path $wr ("reports\" + $qNight.ToString("yyyy-MM-dd") + ".txt")
+        $stateFile = Join-Path (Join-Path $wr ("Fix__" + $Name)) "state.json"
+        $sbody = 'param([string]$Uri, $Headers, [string]$Body, [int]$TimeoutSeconds)' + "`r`n" + 'Add-Content -LiteralPath (Join-Path $PSScriptRoot "sent.txt") -Value ($Uri + " " + $Body + " auth-ok=" + ($Headers["Authorization"] -ceq "Bearer ' + $stPlant + '"))' + "`r`n"
+        $sbody += 'Add-Content -LiteralPath (Join-Path $PSScriptRoot "exists.txt") -Value (Test-Path -LiteralPath ' + "'" + $rfPath + "'" + ' -PathType Leaf)' + "`r`n"
+        if ($Throwing) { $sbody += 'throw ("The remote server returned an error: (500) Server Error. Bearer ' + $stPlant + '")' + "`r`n" }
+        [System.IO.File]::WriteAllText($sender, $sbody)
+        [System.IO.File]::WriteAllText((Join-Path $bc "exit.txt"), "0")
+        if (Test-Path -LiteralPath (Join-Path $bc "giveup.txt")) { Remove-Item -LiteralPath (Join-Path $bc "giveup.txt") -Force }
+        $common = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $root "tools\NightlyNet.ps1"), "-NoTell", "-CoverageFloorPercent", "0", "-WorkRoot", $wr, "-HeavySlotScript", $bcGate, "-Repos", ("Fix/" + $Name + ":pytest:main"), "-BisectReserveMinutes", "0", "-RunSeconds", "60", "-LongRunSeconds", "60")
+        $when = $(if ($At -ne "") { $At } else { $qNight.ToString("s") })
+        [void]@(& $exe @($common + @("-AtTime", $qNight.ToString("s"), "-MutexName", ("Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N")))))
+        if ($Exit -ne "0") {
+            foreach ($n in @("one", "two")) { [System.IO.File]::WriteAllText((Join-Path $org ($n + ".txt")), $n); [void](Git $org @("add", "-A")); [void](Git $org @("commit", "-q", "-m", $n)) }
+            [System.IO.File]::WriteAllText((Join-Path $bc "exit.txt"), $Exit)
+        }
+        # T-0562 (review 2): the sender notes whether the state was already saved when it was called (the state's write time is newer than night 1's).
+        $m1 = $(if (Test-Path -LiteralPath $stateFile) { (Get-Item -LiteralPath $stateFile).LastWriteTimeUtc.Ticks } else { 0 })
+        $sender2 = Join-Path $dir "sender2.ps1"
+        [System.IO.File]::WriteAllText($sender2, ('param([string]$Uri, $Headers, [string]$Body, [int]$TimeoutSeconds)' + "`r`n" + 'Add-Content -LiteralPath (Join-Path $PSScriptRoot "stateok.txt") -Value ((Get-Item -LiteralPath ' + "'" + $stateFile + "'" + ').LastWriteTimeUtc.Ticks -gt ' + $m1 + ')' + "`r`n" + '& ' + "'" + $sender + "'" + ' -Uri $Uri -Headers $Headers -Body $Body -TimeoutSeconds $TimeoutSeconds' + "`r`n"))
+        if ($BlockState) { [void][System.IO.Directory]::CreateDirectory($stateFile + ".tmp") }
+        if ($DropAccepted) {
+            $so = ConvertFrom-HordeJson ([System.IO.File]::ReadAllText($stateFile))
+            $sd = [ordered]@{ lastTip = "" + $so.lastTip; units = $so.units; pending = @() }
+            [System.IO.File]::WriteAllText($stateFile, ($sd | ConvertTo-Json -Depth 4))
+        }
+        # Night 1 left a report of the same date: take it away, so a sender that finds one found the night's own report.
+        if (Test-Path -LiteralPath $rfPath) { Remove-Item -LiteralPath $rfPath -Force }
+        if ($BlockReport) { [void][System.IO.Directory]::CreateDirectory($rfPath) }
+        $extra = @()
+        if (-not $NoDir) { $extra += @("-StatusTokenDir", $tdir) }
+        if (-not $NoSenderArg) { $extra += @("-StatusSender", $sender2) }
+        $mx = $(if ($Mutex -ne "") { $Mutex } else { "Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N") })
+        $out = @(& $exe @($common + @("-AtTime", $when, "-MutexName", $mx) + $extra + $More))
+        $code = $LASTEXITCODE
+        $sent = Join-Path $dir "sent.txt"
+        $rf = Join-Path $wr ("reports\" + $qNight.ToString("yyyy-MM-dd") + ".txt")
+        $exFile = Join-Path $dir "exists.txt"
+        $okFile = Join-Path $dir "stateok.txt"
+        return [pscustomobject]@{ stateok = @($(if (Test-Path -LiteralPath $okFile) { Get-Content -LiteralPath $okFile } else { @() })); seeded = (Test-Path -LiteralPath ($stateFile + ".seeded")); state = $(if (Test-Path -LiteralPath $stateFile) { [System.IO.File]::ReadAllText($stateFile) } else { "" }); existed = @($(if (Test-Path -LiteralPath $exFile) { Get-Content -LiteralPath $exFile } else { @() })); code = $code; out = ($out -join "`n"); sent = @($(if (Test-Path -LiteralPath $sent) { Get-Content -LiteralPath $sent } else { @() })); log = (& { $lg = [System.IO.File]::ReadAllText((Join-Path $wr "nightly.log")); $lg.Substring([Math]::Max(0, $lg.LastIndexOf("window "))) }); report = $(if (Test-Path -LiteralPath $rf -PathType Leaf) { [System.IO.File]::ReadAllText($rf) } else { "" }); tip = ("" + @(Git $org @("rev-parse", "HEAD"))[0]).Trim() }
+    }
+    $s1 = Invoke-StatusNight -Name "Sg" -Token $stPlant
+    Check ($s1.code -eq 0) ("T-0562: a clean night with a token ends exit 0 (" + $s1.code + ")")
+    Check ($s1.sent.Count -eq 1 -and $s1.sent[0] -like ("https://api.github.com/repos/Fix/Sg/statuses/" + $s1.tip + " *")) ("T-0562: one status is posted, on the repo's tip (" + ($s1.sent -join " | ") + ")")
+    Check ($s1.sent.Count -eq 1 -and $s1.sent[0] -like '*"state":"success"*' -and $s1.sent[0] -like '*"context":"postmerge-net"*' -and $s1.sent[0] -like "*report " + $qNight.ToString("yyyy-MM-dd") + ".txt*") "T-0562: a clean night is success, context postmerge-net, naming the report"
+    Check ($s1.sent.Count -eq 1 -and $s1.sent[0] -like "*auth-ok=True") "T-0562: the sender got the bearer token of its owner's file (github-status.fix.token)"
+    Check ($s1.report -like "*postmerge-net*Fix/Sg*posted*") ("T-0562: the report says it was posted (" + (@($s1.report -split "`n" | Where-Object { $_ -like "*postmerge-net*" }) -join " | ") + ")")
+    foreach ($pair in @(@("log", $s1.log), @("stdout", $s1.out), @("report", $s1.report), @("sent record", ($s1.sent -join "`n").Replace("auth-ok", "")))) {
+        Check ($pair[1] -notlike ("*" + $stPlant + "*") -and $pair[1] -notlike "*Bearer*") ("T-0562: the planted token and the Authorization header appear nowhere in the " + $pair[0])
+    }
+    Check ($s1.existed.Count -eq 1 -and $s1.existed[0] -ceq "True") "T-0562: the status is posted AFTER the report file is written (the sender found it on disk)"
+    Check ($s1.report -like "*Fix/Sg*success posted*" -and $s1.report -notlike "*posting next*") ("T-0562: the report was rewritten with the result, not left saying posting next (" + (@($s1.report -split "`n" | Where-Object { $_ -like "*postmerge-net*" }) -join " | ") + ")")
+    Check ($s1.log -like "*Fix/Sg*success decided, posting next*" -and $s1.log.IndexOf("report written") -ge 0 -and $s1.log.IndexOf("report written") -lt $s1.log.IndexOf("success posted")) "T-0562: the log says the report was written, then that the status was posted"
+    Check ($s1.state -like '*"acceptedReds"*') "T-0562: the saved state carries the accepted-reds field"
+    Check ($s1.seeded) "T-0562 (review 2): the first seed left its marker beside the state"
+    Check ($s1.stateok.Count -eq 1 -and $s1.stateok[0] -ceq "True") ("T-0562 (review 2): the state was saved BEFORE the status was posted (" + ($s1.stateok -join ",") + ")")
+    $s2 = Invoke-StatusNight -Name "Sf" -Exit "1" -Token $stPlant
+    Check ($s2.sent.Count -eq 1 -and $s2.sent[0] -like '*"state":"failure"*') ("T-0562: a night with a newly red unit posts failure (" + ($s2.sent -join " | ") + ")")
+    $s3 = Invoke-StatusNight -Name "Sn"
+    Check ($s3.code -eq 0 -and $s3.sent.Count -eq 0) "T-0562: no token file: nothing posted, the night is still exit 0"
+    Check ($s3.log -like "*Fix/Sn*no status token: no commit status posted*") ("T-0562: and the log says no status token, naming the repo (" + (@($s3.log -split "`n" | Where-Object { $_ -like "*status*" }) -join " | ") + ")")
+    Check ($s3.report -like "*no status token: no commit status posted*") "T-0562: and the report says so"
+    $s4 = Invoke-StatusNight -Name "St" -Token $stPlant -Throwing
+    Check ($s4.code -eq 0 -and $s4.report -ne "") ("T-0562: a sender that throws does not fail the night: exit 0 and the report is written (" + $s4.code + ")")
+    Check ($s4.log -like "*Fix/St*NOT posted*500*" -and $s4.report -like "*NOT posted*") "T-0562: the failed post is said in the log and the report, with its HTTP status"
+    foreach ($pair in @(@("log", $s4.log), @("stdout", $s4.out), @("report", $s4.report))) {
+        Check ($pair[1] -notlike ("*" + $stPlant + "*") -and $pair[1] -notlike "*Bearer*") ("T-0562: after a failed post the token and the header appear nowhere in the " + $pair[0])
+    }
+    $s11 = Invoke-StatusNight -Name "Sy" -Token $stPlant -BlockState
+    Check ($s11.sent.Count -eq 0 -and $s11.log -like "*Fix/Sy*could not be saved*no commit status posted*") ("T-0562 (review 2): a state that cannot be saved posts nothing, and the log says so (" + $s11.sent.Count + ": " + (@($s11.log -split "`n" | Where-Object { $_ -like "*saved*" }) -join " | ") + ")")
+    $s12 = Invoke-StatusNight -Name "Sd" -Token $stPlant -DropAccepted
+    Check ($s12.report -like "*accepted-reds set is missing*never seeded again*" -and $s12.state -like '*"acceptedReds"*') ("T-0562 (review 2): a set dropped after the seed is treated as empty and said in the report, and is written back empty (" + (@($s12.report -split "`n" | Where-Object { $_ -like "*accepted*" }) -join " | ") + ")")
+    $s10 = Invoke-StatusNight -Name "Sx" -Token $stPlant -BlockReport
+    Check ($s10.code -eq 1 -and $s10.sent.Count -eq 0) ("T-0562: a night whose report could not be written posts nothing (exit " + $s10.code + ")")
+    # T-0562 (review): guards that answer "nothing owed" while merges came into a horde repo are an anomaly (every merge into horde goes through
+    # horde merge, which queues it): the status is error, through the real tool and a gate that prints the wrapper's nothing-owed line.
+    $hn = Join-Path $bc "st-horde"; [void][System.IO.Directory]::CreateDirectory($hn)
+    $hnOrg = Join-Path $hn "origin"; [void][System.IO.Directory]::CreateDirectory((Join-Path $hnOrg "test\lib"))
+    [void](Git $hnOrg @("init", "-q", "-b", "main"))
+    [System.IO.File]::WriteAllText((Join-Path $hnOrg "test\lib\SuiteFiles.ps1"), "function Get-HordeSuiteFiles { param([string]`$Root) return @(Get-ChildItem -LiteralPath (Join-Path `$Root 'test') -Filter 'test-*.ps1' | Sort-Object Name) }`r`nfunction Get-HordeMachineBoundSuites { return @() }`r`n")
+    [System.IO.File]::WriteAllText((Join-Path $hnOrg "test\test-a.ps1"), "exit 0`r`n")
+    [void](Git $hnOrg @("add", "-A")); [void](Git $hnOrg @("commit", "-q", "-m", "base"))
+    $hnWr = Join-Path $hn "wr"
+    & git.exe clone -q $hnOrg (Join-Path $hnWr "Fix__Hn\tree"); if ($LASTEXITCODE -ne 0) { throw "clone failed" }
+    $hnGate = Join-Path $hn "gate.ps1"
+    [System.IO.File]::WriteAllText($hnGate, @'
+param([string]$Script, [string]$Worktree, [string]$Out, [string]$MinFreeGB, [string]$MinCommitHeadroomGB, [string]$WaitSeconds, [string]$RunSeconds, [string]$ArgsFile)
+if ($Script -ceq "guards-wrap.ps1") { [System.IO.File]::WriteAllText($Out, "stand-in horde`r`nguards-wrap: nothing owed`r`n") } else { [System.IO.File]::WriteAllText($Out, "") }
+Write-Output ("heavy-slot: running " + $Script + " with 5 GB free, output in " + $Out); Write-Output "heavy-slot: released exit=0"; exit 0
+'@)
+    $hnTok = Join-Path $hn "secrets"; [void][System.IO.Directory]::CreateDirectory($hnTok)
+    [System.IO.File]::WriteAllText((Join-Path $hnTok "github-status.fix.token"), $stPlant)
+    $hnSender = Join-Path $hn "sender.ps1"
+    [System.IO.File]::WriteAllText($hnSender, ('param([string]$Uri, $Headers, [string]$Body, [int]$TimeoutSeconds)' + "`r`n" + 'Add-Content -LiteralPath (Join-Path $PSScriptRoot "sent.txt") -Value ($Uri + " " + $Body)' + "`r`n"))
+    $hnCommon = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $root "tools\NightlyNet.ps1"), "-NoTell", "-NoCloseApps", "-BisectReserveMinutes", "0", "-CoverageFloorPercent", "0", "-WorkRoot", $hnWr, "-HeavySlotScript", $hnGate, "-RunSeconds", "60", "-LongRunSeconds", "60", "-Repos", "Fix/Hn:horde:main", "-AtTime", $qNight.ToString("s"))
+    [void]@(& $exe @($hnCommon + @("-MutexName", ("Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N")))))
+    [System.IO.File]::WriteAllText((Join-Path $hnOrg "two.txt"), "two"); [void](Git $hnOrg @("add", "-A")); [void](Git $hnOrg @("commit", "-q", "-m", "a merge"))
+    [void]@(& $exe @($hnCommon + @("-MutexName", ("Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N")), "-StatusTokenDir", $hnTok, "-StatusSender", $hnSender)))
+    $hnSent = @(); if (Test-Path -LiteralPath (Join-Path $hn "sent.txt")) { $hnSent = @(Get-Content -LiteralPath (Join-Path $hn "sent.txt")) }
+    Check ($hnSent.Count -eq 1 -and $hnSent[0] -like '*"state":"error"*' -and $hnSent[0] -like "*guards owed nothing*1 merges unchecked*") ("T-0562: guards that owe nothing while a merge came in that no record checked post error (" + ($hnSent -join " | ") + ")")
+    # A merge that the checked record names (a guard run by day at idle cleared it) is no anomaly.
+    [System.IO.File]::WriteAllText((Join-Path $hnOrg "three.txt"), "three"); [void](Git $hnOrg @("add", "-A")); [void](Git $hnOrg @("commit", "-q", "-m", "a checked merge"))
+    $hnCheckedSha = ("" + @(Git $hnOrg @("rev-parse", "HEAD"))[0]).Trim()
+    $hnCheckedFile = Join-Path (Join-Path $env:HORDE_HOME "merge") "guards-checked.jsonl"
+    [System.IO.File]::WriteAllText($hnCheckedFile, ('{"repo":"fix/hn","mergeSha":"' + $hnCheckedSha + '","at":"2026-12-03T00:00:00Z","result":"green"}' + "`n"))
+    Remove-Item -LiteralPath (Join-Path $hn "sent.txt") -Force -ErrorAction SilentlyContinue
+    [void]@(& $exe @($hnCommon + @("-MutexName", ("Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N")), "-StatusTokenDir", $hnTok, "-StatusSender", $hnSender)))
+    $hnSent = @(); if (Test-Path -LiteralPath (Join-Path $hn "sent.txt")) { $hnSent = @(Get-Content -LiteralPath (Join-Path $hn "sent.txt")) }
+    Check ($hnSent.Count -eq 1 -and $hnSent[0] -like '*"state":"success"*') ("T-0562: guards that owe nothing for merges the checked record names: success (" + ($hnSent -join " | ") + ")")
+    Remove-Item -LiteralPath $hnCheckedFile -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $hn "sent.txt") -Force -ErrorAction SilentlyContinue
+    [void]@(& $exe @($hnCommon + @("-MutexName", ("Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N")), "-StatusTokenDir", $hnTok, "-StatusSender", $hnSender)))
+    $hnSent = @(); if (Test-Path -LiteralPath (Join-Path $hn "sent.txt")) { $hnSent = @(Get-Content -LiteralPath (Join-Path $hn "sent.txt")) }
+    Check ($hnSent.Count -eq 1 -and $hnSent[0] -like '*"state":"success"*') ("T-0562: and the next night, with no merge in between, owes nothing rightly: success (" + ($hnSent -join " | ") + ")")
+    $huWr = Join-Path $hn "wr-first"
+    & git.exe clone -q $hnOrg (Join-Path $huWr "Fix__Hu\tree"); if ($LASTEXITCODE -ne 0) { throw "clone failed" }
+    $huSend = Join-Path $hn "sent-first.txt"
+    $huSender = Join-Path $hn "sender-first.ps1"
+    [System.IO.File]::WriteAllText($huSender, ('param([string]$Uri, $Headers, [string]$Body, [int]$TimeoutSeconds)' + "`r`n" + 'Add-Content -LiteralPath ' + "'" + $huSend + "'" + ' -Value ($Uri + " " + $Body)' + "`r`n"))
+    $huCommon = @($hnCommon | ForEach-Object { if ($_ -ceq "Fix/Hn:horde:main") { "Fix/Hu:horde:main" } elseif ($_ -ceq $hnWr) { $huWr } else { $_ } })
+    [void]@(& $exe @($huCommon + @("-MutexName", ("Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N")), "-StatusTokenDir", $hnTok, "-StatusSender", $huSender)))
+    $huSent = @(); if (Test-Path -LiteralPath $huSend) { $huSent = @(Get-Content -LiteralPath $huSend) }
+    Check ($huSent.Count -eq 1 -and $huSent[0] -like '*"state":"error"*' -and $huSent[0] -like "*merge range unknown*") ("T-0562 (review 2): a first night has no known merge range, so guards that owe nothing cannot be vouched for: error (" + ($huSent -join " | ") + ")")
+    $s5 = Invoke-StatusNight -Name "Ss" -Token $stPlant -NoSenderArg
+    Check ($s5.sent.Count -eq 0 -and $s5.log -like "*suite run*no commit status posted*") ("T-0562: a suite run (-AtTime, a stand-in gate) with no -StatusSender posts nothing and says so (" + (@($s5.log -split "`n" | Where-Object { $_ -like "*status*" }) -join " | ") + ")")
+    $s6 = Invoke-StatusNight -Name "Sr" -Token $stPlant -At "2026-11-01T21:00:00"
+    Check ($s6.code -eq 4 -and $s6.sent.Count -eq 0) ("T-0562: a refused start (outside the window) posts nothing (exit " + $s6.code + ")")
+    $s9 = Invoke-StatusNight -Name "Sl" -Token $stPlant -More @("-Limit", "1")
+    Check ($s9.sent.Count -eq 0 -and $s9.log -like "*subset run*no commit status posted*") "T-0562: a person's -Limit run (a partial night) posts nothing"
+    $s7 = Invoke-StatusNight -Name "Sp" -Token $stPlant -More @("-Plan")
+    Check ($s7.sent.Count -eq 0) "T-0562: -Plan posts nothing"
+    $busyName = "Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N")
+    $busyLock = New-Object System.Threading.Mutex($true, $busyName)
+    try { $s8 = Invoke-StatusNight -Name "Sb" -Token $stPlant -Mutex $busyName } finally { $busyLock.ReleaseMutex(); $busyLock.Dispose() }
+    Check ($s8.code -eq 5 -and $s8.sent.Count -eq 0) ("T-0562: a busy night (the lock is held, exit " + $s8.code + ") posts nothing")
 
     # ONLY PYTEST'S SUMMARY NAMES A FAILED TEST (2026-11-05: the night's report listed a captured log line,
     # "ERROR    root:web_reader_dialog.py:2953 ...", as a newly red test). A fake python replays that shape.

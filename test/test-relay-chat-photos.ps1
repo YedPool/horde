@@ -34,6 +34,12 @@
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $root = Split-Path -Parent $here
 . (Join-Path $root "test\lib\Suite.ps1")
+# PHOTOS ARE TAKEN UNDER WINDOWS POWERSHELL 5.1 ONLY: channels\chat\Photo.ps1 (Get-HordeChatPhotoRuntimeRefusal) refuses
+# every photo off 5.1 on purpose, and the relay runs under 5.1 (cli\ServicesAct.ps1 starts it by the system folder's path).
+# Run under 7 this suite would count that one refusal hundreds of times and exit 1 (T-0545), so it stops here and says so:
+# a skip, never a green and never a red. The sink's refusal under 7 itself is proved below, from 5.1, against a real pwsh.exe;
+# test\test-relay-chat-photos-skip.ps1 holds that this skip happens.
+if (("" + $PSVersionTable.PSEdition) -cne "Desktop") { Complete-HordeSuite -Success "NOTHING RUN: photos are taken under Windows PowerShell 5.1 only (Get-HordeChatPhotoRuntimeRefusal in channels\chat\Photo.ps1)" -PassCode 3 }
 trap { Register-HordeSuiteError $_; continue }
 . (Join-Path $root "test\lib\FleetPin.ps1")
 $fleetPin = Enter-HordeTestEmptyFleet
