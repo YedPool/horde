@@ -1,6 +1,6 @@
 # T-0116: the wezfleet waker, shown against the fleet's real command (2026-12-08)
 
-This folder is the evidence that moved five capabilities of `wakers/wezfleet/capabilities.json` from
+This folder is the evidence that moved six capabilities of `wakers/wezfleet/capabilities.json` from
 `unverified` to `yes`. The files in `evidence/` are the run's own output, copied with two changes
 only: the user's home path is written `%USERPROFILE%` and the user name `USERNAME`, and every
 character outside ASCII (box-drawing, spinner glyphs, an accented letter) is written ASCII-only
@@ -15,8 +15,9 @@ agrees they show it.
 
 ## The run
 
-- One throwaway session (id 08e0f8a7-2a46-448c-a911-eb3ae8af0bec, label t0116-proof), unowned, started
-  only for this, in a folder of its own. Nothing else was nudged.
+- Two throwaway sessions, both unowned, started only for this, each in a folder of its own, label
+  t0116-proof: 08e0f8a7-2a46-448c-a911-eb3ae8af0bec (passes 1 to 6) and
+  668d67da-ee75-4f5a-aa00-01aedb5667a2 (pass 4). Nothing else was nudged.
 - Each pass: `horde wake run -Proof -Target <session id> -Once`, one pass at a time, with unread mail
   left by `wezfleet mail post ... -NoWake` (types nothing). The pane text was read before and after
   with `wezterm cli get-text`.
@@ -25,6 +26,7 @@ agrees they show it.
   the pass (`readstate`: form A, the whole-fleet row, and form B, the one-pane read) and the nudge
   call was made straight at the session (`nudge-direct`: the waker's own nudge function, the identical
   call the watcher makes). Those two helpers are not in the repository; their output is in `evidence/`.
+- The body of each mail posted (the marker word it carried) is in `evidence/mail<N>-body.txt`.
 - A pane's earlier turns stay on screen, so an earlier mail's marker word can appear in a later
   capture. What counts is the typed line, and the typed line is the same one pointer line each time:
   it names the mail id and none of the body.
@@ -38,6 +40,7 @@ agrees they show it.
 | state.turn | no read: pass 1 (nudged only after midTurn no). yes read: pass 3 (inside one 200 second tool call: the waker's own read says midTurn yes and idle no; the pass typed nothing; the pane changed only by running timers) | p3-submit, p3-submit2, p3-state-before, p3-readstate, p3-stdout, p3-status-after, p3-pane-before, p3-pane-after |
 | nudge.guarded | pass 2b: box not empty, nudge answers busy `box-not-empty`, nothing typed, pane identical. Pass 3b: mid-turn, answers busy `mid-turn`, nothing typed, pane changed only by timers. A resting session was rung in passes 1 and 6, so the guard does not refuse everybody | p2b-gate, p2b-nudge, p2b-pane-before, p2b-pane-after; p3b-nudge, p3b-pane-after (compare with p3-pane-after) |
 | reach.unseen | pass 5 ended the session with /exit; pass 6 resumed it alone (`--resume`, no prompt, no turn), mail posted, the pass rang it once, woken, one pointer line in the new pane. THE ROUTE WAS THE REGISTRY (see below) | p5-exit, p5-registry, p5-state-after; p6-spawn, p6-registry, p6-wezlist, p6-state-before, p6-pane-start, p6-pane-before, p6-pane-after, p6-pane-end, p6-stdout, journal-proof.jsonl |
+| state.between-turns | pass 4 (second session): a background SHELL job started and the turn ended; the fleet's row reads betweenTurns yes, idle yes, reason between-turns-background-work; the pass nudged it, woken, journaled "idle by the between-turns rule", one pointer line typed, marker 4415 not typed. A first try with a background AGENT kept the turn open ("Waiting for 1 background agent") and never read yes: on this Claude Code version only a background shell job produces the state | p4-spawn, p4-gate, p4-gate2, p4-gate3, p4-submit (first try, agent), p4-try1-pane, p4-submit2 (second try, shell), p4-mailid, p4-post, mail4-body, p4-state-before, p4-pane-before, p4-pane-after, p4-stdout, p4-journal (holds the earlier passes' lines too) |
 
 Setup and housekeeping files: pass0-gate, pass0-status, passS-gate, passS-spawn, passS-state,
 passS-pane (the throwaway started; the shadow watcher fresh before the first pass), `*-gate` (the
@@ -59,8 +62,8 @@ session ended and the shadow heartbeat still fresh).
   session's own state afterwards (p5-state-after, end-state: reachable unknown, liveness-unknown) and
   the new pane in p6-wezlist are what show the exit.
 - state.limit stays unverified: no usage-limit error can be made on demand, and a real one is not
-  provoked for a test.
-- state.between-turns stays unverified: its pass was optional and was not run.
+  provoked for a test. A read-only capture of the next real usage-limit stop is armed until
+  2026-12-15 (M's ruling); it is the only thing that can move it.
 - nudge.guarded closes the gap between the nudge's reading of "idle" and its first key only as far as
   the fleet's own code does: it reads idle once, at the start of the command (see the evidence text).
   That gap was not provoked.

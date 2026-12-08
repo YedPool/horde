@@ -9,7 +9,7 @@
 #   - WITH NO FLAG THE RUN IS SHADOW: one pass over a fleet with an idle session that has old unread mail,
 #     a busy one and one with text in its box journals would-nudge for the first and nothing for the
 #     others, and the fake's record shows nothing was typed and no nudge was ever asked for;
-#   - -Mode live is REFUSED while the fleet's waker says any capability is unverified (two still are);
+#   - -Mode live is REFUSED while the fleet's waker says any capability is unverified (one still is);
 #   - -Proof -Target <the idle session> -Once sends the real nudge: one line typed into that session and
 #     no other; without -Once it is refused;
 #   - each mode keeps its own heartbeat and journal, and status shows all three;
@@ -119,7 +119,7 @@ Write-Host "=== with no flag the run is SHADOW: it reads the fleet and types not
 $once = Invoke-Wake $fleetHome @("run", "-Once")
 Check ($once.code -eq 0) ("run -Once makes its pass and exits 0" + $(if ($once.code -ne 0) { ": " + $once.out } else { "" }))
 Check ($once.out -like "*wake: SHADOW - nothing is nudged*" -and $once.out -like "*through the waker 'wezfleet'*" -and $once.out -notlike "*LIVE*") "its first line says SHADOW, loudly, and which waker it reads through"
-Check ($once.out -like "*UNVERIFIED, so nothing this run journals is proof of them: state.limit, state.between-turns*") "and names the capabilities of that waker that are unverified"
+Check ($once.out -like "*UNVERIFIED, so nothing this run journals is proof of them: state.limit*") "and names the capabilities of that waker that are unverified"
 Check ($once.out -like "*pass 1 done*shadow*") "and its last that its one pass is done, in shadow"
 $lines = @(Read-Journal $fleetHome "journal-shadow.jsonl")
 Check (@($lines | Where-Object { $_.kind -ceq "would-nudge" -and $_.id -ceq $idle }).Count -eq 1) "the journal says would-nudge for the idle session with an empty box and old unread mail"
@@ -165,10 +165,10 @@ $explicit = Invoke-Wake $fleetHome @("run", "-Mode", "shadow", "-Once")
 Check ($explicit.code -eq 0 -and $explicit.out -like "*wake: SHADOW*" -and @(Read-FakeLog "typed.log").Count -eq 0) "-Mode shadow, the explicit form, is the same shadow run"
 
 Write-Host ""
-Write-Host "=== -Mode live is refused: two of the fleet's waker's capabilities are still unverified ===" -ForegroundColor Cyan
+Write-Host "=== -Mode live is refused: one of the fleet's waker's capabilities is still unverified ===" -ForegroundColor Cyan
 $liveRun = Invoke-Wake $fleetHome @("run", "-Mode", "live", "-Once")
 Check ($liveRun.code -eq 1 -and $liveRun.out -notlike "*wake: LIVE*") ("run -Mode live -Once is refused, exit 1" + $(if ($liveRun.code -ne 1) { ": " + $liveRun.out } else { "" }))
-Check ($liveRun.out -like "*wake run -Mode live is refused: the waker 'wezfleet' says these are unverified - state.limit, state.between-turns*") "it says why: the fleet's waker is picked, its five required capabilities are yes, and the two that are still unverified are named"
+Check ($liveRun.out -like "*wake run -Mode live is refused: the waker 'wezfleet' says these are unverified - state.limit - and*") "it says why: the fleet's waker is picked, its five required capabilities are yes, and the one that is still unverified is named"
 Check (@(Read-FakeLog "typed.log").Count -eq 0 -and @(Read-FakeLog "argv.log" | Where-Object { "$($_.argv)" -like "*mail nudge*" }).Count -eq 0) "nothing was typed, and no nudge was asked for"
 Check (@(Get-ChildItem -LiteralPath $wakeDir | Where-Object { $_.Name -like "*-live*" }).Count -eq 0) "and no file of a live run was written: no heartbeat that would make a live watcher look alive, no lock"
 
@@ -242,7 +242,7 @@ Check ($refusedSilent.code -eq 1 -and $refusedSilent.out -like "*has not started
 if ($null -eq $silenceWas) { Remove-Item -LiteralPath $proofSilence -Force } else { [System.IO.File]::WriteAllText($proofSilence, $silenceWas, $utf8) }
 Remove-Item -LiteralPath (Join-Path $wakeDir "heartbeat-proof.json") -Force -ErrorAction SilentlyContinue
 $proofRun = Invoke-Wake $fleetHome @("run", "-Proof", "-Target", $idle, "-Once")
-Check ($proofRun.code -eq 0 -and $proofRun.out -like ("*wake: PROOF - PROOF - PROOF - ONE PASS, AND AT MOST ONE REAL NUDGE, TO THE SESSION " + $idle + " AND NO OTHER, through the waker 'wezfleet'*") -and $proofRun.out -like "*UNVERIFIED, and what this pass is here to show: state.limit, state.between-turns*" -and $proofRun.out -like "*pass 1 done*PROOF*") ("run -Mode proof -Once makes its one pass and says PROOF, loudly, first and last" + $(if ($proofRun.code -ne 0) { ": " + $proofRun.out } else { "" }))
+Check ($proofRun.code -eq 0 -and $proofRun.out -like ("*wake: PROOF - PROOF - PROOF - ONE PASS, AND AT MOST ONE REAL NUDGE, TO THE SESSION " + $idle + " AND NO OTHER, through the waker 'wezfleet'*") -and $proofRun.out -like "*UNVERIFIED, and what this pass is here to show: state.limit*" -and $proofRun.out -like "*pass 1 done*PROOF*") ("run -Mode proof -Once makes its one pass and says PROOF, loudly, first and last" + $(if ($proofRun.code -ne 0) { ": " + $proofRun.out } else { "" }))
 $typedNow = @(Read-FakeLog "typed.log")
 Check ($typedNow.Count -eq 1 -and $typedBefore -eq 0 -and $typedNow[0].id -ceq $idle -and "$($typedNow[0].text)" -cnotmatch '[\x00-\x1F]') "the fleet's record shows one line typed, into the idle session, and no other: a proof run's nudge is real"
 $proofLines = @(Read-Journal $fleetHome "journal-proof.jsonl")
