@@ -822,7 +822,7 @@ const commands = {
       await sleep(400);
       await quiet("after the scroll");
       const place = await commands.chatPlace();
-      if ((await evaluate("window.__chatDraws.n")) === drawn) return place;
+      if ((await evaluate("window.__chatDraws.n")) === drawn) return { ...place, attempts: attempt, redrawn: attempt > 1 };
     }
     throw new Error("chatScrollTo: the chat was redrawn after every scroll, three tries");
   },

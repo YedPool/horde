@@ -539,6 +539,11 @@ try {
     # scroll above left dist 0 for the check to read. Here one is made to land, 150 ms after the scroll.
     $late = Invoke-Browser @{ cmd = "chatScrollTo"; dist = 30; disturb = $true }
     Check ($late.ok -and $late.value.dist -ge 25 -and -not $late.value.jumpShown) ("CONTROL: a redraw landing just after the scroll does not leave the window at 0 px: the position is read once the page is quiet (" + (Show-Place $late) + ")")
+    # A WINDOW FAR FROM THE BOTTOM IS NEVER RETRIED (review of PR 531, S2): by design a redraw leaves it where it is, so
+    # one that moved it would be a product fault, and a retry would scroll the fault away. With a redraw made to land
+    # after the scroll, the helper reads once, says a redraw came, and the window is still where the scroll put it.
+    $far = Invoke-Browser @{ cmd = "chatScrollTo"; dist = 1500; disturb = $true }
+    Check ($far.ok -and $far.value.attempts -eq 1 -and $far.value.redrawn -and $far.value.dist -ge 1400 -and $far.value.jumpShown) ("CONTROL: a window 1500 px up is read once, not retried, when a redraw lands after the scroll, and the redraw leaves it there (" + (Show-Place $far) + ")")
     $up = Invoke-Browser @{ cmd = "chatScrollTo"; dist = 1500 }
     Check ($up.ok -and $up.value.jumpShown -and $up.value.jumpText -ceq "Jump to latest" -and $up.value.jumpTag -ceq "BUTTON" -and $up.value.jumpType -ceq "button") ("scrolled up, a real button says Jump to latest (" + (Show-Place $up) + ")")
     Check ($up.ok -and $up.value.jumpH -ge 44 -and $up.value.jumpBottom -le ($up.value.textTop + 0.5) -and $up.value.jumpTop -ge ($up.value.composeTop - 0.5) -and $up.value.jumpRight -le 412 -and $up.value.jumpLeft -ge 0) ("at phone size it is at least 44 px tall, inside the composer's own band above the field: it covers neither the field nor a message (" + (Show-Place $up) + ")")
