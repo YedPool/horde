@@ -415,6 +415,50 @@ $s6b = Update-HordeNightlyState -State $sp -Verdicts @{ "pytest-all" = "green"; 
 Check (-not $s6b.units.ContainsKey("pytest-node|a") -and $s6b.units["pytest-node|b"] -ceq "red") "pytest: a node that is no longer red is gone from the red list"
 
 Write-Host ""
+Write-Host "--- T-0577: the report file is never cut, the mail copy is cut by priority ---" -ForegroundColor Cyan
+# The night of 2026-12-03: Universal's 26 still-red and 26 accepted-red lines came first, the 6000-character cut fell inside the
+# report FILE and took the whole YedPool/horde section (3 newly red, incomplete) with it. Rows built like that night's.
+$accMap = @{}
+foreach ($i in 1..26) { $accMap["u" + $i + "|ps51"] = [pscustomobject]@{ by = "seed"; at = "2026-12-01"; task = "T-01" + $i; reason = "x" } }
+$uRow = [pscustomobject]@{ repo = "O/Universal"; tip = "ffffffff"; lastTip = "eeeeeeee"; merges = @(); guards = [pscustomobject]@{ state = "green"; text = "" }; suiteCount = 300; unrunCount = 0
+    compare = [pscustomobject]@{ newlyRed = @(); stillRed = @(1..26 | ForEach-Object { "u" + $_ + "|ps51" }); newRed = @(); fixed = @(); unrun = @() }
+    culprits = @(); notes = @(); incomplete = ""; acceptedReds = $accMap }
+$hRow = [pscustomobject]@{ repo = "Y/horde"; tip = "abcdef01"; lastTip = "01234567"; merges = @(); guards = [pscustomobject]@{ state = "green"; text = "" }; suiteCount = 400; unrunCount = 4
+    compare = [pscustomobject]@{ newlyRed = @("test/test-n1.ps1|ps51", "test/test-n2.ps1|ps51", "test/test-n3.ps1|ps51"); stillRed = @("h1|ps51", "h2|ps51"); newRed = @(); fixed = @(); unrun = @() }
+    culprits = @(); notes = @(); incomplete = "the night ran out" }
+$bigRep = New-HordeNightlyReport -Date "2026-12-03" -Repos @($uRow, $hRow)
+# The real budget is 6000; this fixture is smaller than the real night's, so the same logic is driven with a budget it overruns.
+$lim = 1500
+Check ($bigRep.Length -gt ($lim + 600)) ("CONTROL: the report is well over the test budget (" + $bigRep.Length + " against " + $lim + ")")
+$fullPath = "C:\reports\2026-12-03.txt"
+$mailCmd = Get-Command New-HordeNightlyMailBody -ErrorAction SilentlyContinue
+Check ($null -ne $mailCmd) "a pure core function builds the mail copy (New-HordeNightlyMailBody)"
+if ($null -ne $mailCmd) {
+    $mail = New-HordeNightlyMailBody -Report $bigRep -Limit $lim -FullPath $fullPath
+    $ml = @($mail -split "`n")
+    Check ($mail.Length -le $lim) ("the mail copy fits the budget (" + $mail.Length + ")")
+    Check ($ml[0] -ceq (($bigRep -split "`n")[0])) "the summary line is kept as it was"
+    Check (@($ml | Where-Object { $_ -like "REPO Y/horde*" }).Count -eq 1 -and ($mail -like "*newly red (green last night): 3,*") -and ($mail -like "*INCOMPLETE: the night ran out*") -and ($mail -like "*units run: 400, not run*: 4*")) "the horde section with newly red and unrun units is kept whole"
+    Check (@($ml | Where-Object { $_ -like "  still red: h1|ps51" -or $_ -like "  still red: h2|ps51" }).Count -eq 2) "the still-red lines of a section with newly red units are kept too"
+    Check (-not ($mail -like "*accepted red: u15|ps51*")) "the accepted-red lines of the quiet repo are cut first"
+    Check ($mail -like "*REPO O/Universal*" -and $mail -like "*guards: green*") "the quiet repo keeps its REPO and guards lines"
+    Check ($mail -match '\.\.\. \d+ accepted-red and \d+ still-red lines cut') "and the cut says how many of each were cut"
+    Check ($ml[$ml.Count - 1] -like ("*" + $fullPath)) "the mail copy ends with the full report's path"
+    $mid = New-HordeNightlyMailBody -Report $bigRep -Limit ($bigRep.Length - 700) -FullPath $fullPath
+    Check ($mid.Length -le ($bigRep.Length - 700) -and ($mid -like "*still red: u1|ps51*") -and ($mid -notlike "*accepted red: u15|ps51*")) "accepted-red lines go before any still-red line is cut"
+    $small = New-HordeNightlyMailBody -Report $bigRep -Limit 300 -FullPath $fullPath
+    Check ($small -like "*newly red (green last night): 3,*" -and $small -like "*INCOMPLETE: the night ran out*" -and $small -like "*test/test-n3.ps1|ps51*") "a limit the must-keep lines overrun never drops a newly red repo"
+    Check ($small -like "*over the limit*" -and ($small -split "`n")[-1] -like ("*" + $fullPath)) "and says it is over the limit, still ending with the full path"
+    $short = New-HordeNightlyMailBody -Report "Nightly net 2026-12-03: 0 newly red across 1 repos. green" -Limit 6000 -FullPath $fullPath
+    Check ($short -like "Nightly net*green*" -and $short -like ("*" + $fullPath)) "a short report is kept whole and still ends with the path"
+}
+$mp = Get-Command Get-HordeNightlyMailPath -ErrorAction SilentlyContinue
+Check ($null -ne $mp -and ((Get-HordeNightlyMailPath -ReportPath "C:\r\2026-12-03.txt") -ceq "C:\r\2026-12-03.mail.txt")) "the mail copy sits beside the report file as <date>.mail.txt"
+$toolSrc = [System.IO.File]::ReadAllText((Join-Path $root "tools\NightlyNet.ps1"))
+Check ($toolSrc -notmatch 'Substring\(0, 6000\)') "the tool never cuts the report body before writing the report file"
+Check ($toolSrc -match 'Send-NightlyReport \$mailFile' -and ([regex]::Matches($toolSrc, 'New-HordeNightlyMailBody')).Count -ge 2) "both write sites build the mail copy and the tell sends it, not the report file"
+
+Write-Host ""
 Write-Host "--- the memory night of 2026-10-23: fail fast, fewest units first, count what ran, name who holds memory ---" -ForegroundColor Cyan
 $gu = "heavy-slot: waiting for the slot`r`nheavy-slot: gave up after 900 s waiting for 4.5 GB of free memory (now 1.1)`; nothing was run`r`nheavy-slot: memory held by alpha, 41 processes, 9.80 GB`r`nheavy-slot: memory held by beta, 12 processes, 7.04 GB`r`nheavy-slot: released exit=125`r`n"
 $gc = "heavy-slot: gave up after 120 s waiting for 2 GB of commit headroom (now 1.5)`; nothing was run`r`nheavy-slot: released exit=125"
