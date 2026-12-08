@@ -136,6 +136,15 @@ function Invoke-Browser {
     $script:drv.p.StandardInput.Flush()
     return (Read-Driver)
 }
+function Invoke-BrowserMust {
+    # For a step whose answer nobody reads: a driver command that THROWS (chatScrollTo: the page never went quiet, or
+    # was redrawn on every try) comes back as ok false, and `$null = Invoke-Browser` would drop it and leave a later,
+    # unrelated check to fail (review of PR 531, S3). Here it stops the suite with the driver's own words.
+    param([hashtable]$Command)
+    $r = Invoke-Browser $Command
+    if (-not $r.ok) { throw ("the browser driver could not do " + $Command.cmd + ": " + $r.reason) }
+    return $r
+}
 function Invoke-Run {
     param([int]$Turns = 2)
     return (Invoke-HordeCliProcess -Root $root -HordeArgs @("relay", "run", "-Relay", "local", "-RelayRoot", $mailboxes, "-MaxTurns", "" + $Turns) -Env @{ HORDE_HOME = $hh })
@@ -564,7 +573,7 @@ try {
     $jt = Invoke-Browser @{ cmd = "chatJumpTouch" }
     Check ($jt.ok -and $jt.value.dist -le 1 -and $jt.value.lastText -ceq "fresh line two" -and $jt.value.lastBottom -le ($jt.value.composeTop + 0.5) -and -not $jt.value.jumpShown -and $jt.value.news -ceq "") ("a touch on Jump to latest goes to the newest message, and the button goes (" + (Show-Place $jt) + ")")
     # BACK TO THE APP, after reading back: the chat opens at its newest message again.
-    $null = Invoke-Browser @{ cmd = "chatScrollTo"; to = "top" }
+    $null = Invoke-BrowserMust @{ cmd = "chatScrollTo"; to = "top" }
     $null = Invoke-Browser @{ cmd = "hide"; ms = 200 }
     $null = Invoke-Browser @{ cmd = "show" }
     Start-Sleep -Milliseconds 1500
@@ -572,13 +581,13 @@ try {
     Check ($rt.ok -and $rt.value.items -ge 80 -and $rt.value.dist -le 1 -and $rt.value.lastText -ceq "fresh line two" -and -not $rt.value.jumpShown) ("back to the app, the chat opens at its newest message (" + (Show-Place $rt) + ")")
     # THE KEYBOARD: in the Tab order with a visible ring; Space and Enter each jump.
     foreach ($key in @("Space", "Enter")) {
-        $null = Invoke-Browser @{ cmd = "chatScrollTo"; dist = 1500 }
+        $null = Invoke-BrowserMust @{ cmd = "chatScrollTo"; dist = 1500 }
         $kj = Invoke-Browser @{ cmd = "chatJumpKey"; key = $key }
         Check ($kj.ok -and $kj.value.focused.focus -ceq "chatJump" -and $kj.value.focused.focusVisible -and $kj.value.focused.outline -match '\Asolid [1-9]') ("Shift+Tab from the composer reaches Jump to latest, with a visible focus ring (" + $(if ($kj.ok) { ConvertTo-Json $kj.value.focused -Compress } else { $kj.reason }) + ")")
         Check ($kj.ok -and $kj.value.after.dist -le 1 -and -not $kj.value.after.jumpShown -and $kj.value.after.focus -ceq "chatText") ($key + " on it goes to the newest message, and the focus goes on to the composer (" + $(if ($kj.ok) { ConvertTo-Json $kj.value.after -Compress } else { $kj.reason }) + ")")
     }
     # HIS OWN LINE, SENT WHILE SCROLLED UP, TAKES HIM TO THE BOTTOM.
-    $null = Invoke-Browser @{ cmd = "chatScrollTo"; dist = 1500 }
+    $null = Invoke-BrowserMust @{ cmd = "chatScrollTo"; dist = 1500 }
     $own = Invoke-Browser @{ cmd = "chatSend"; text = "Back down to the bottom."; via = "enter"; mailbox = $mailbox }
     Start-Sleep -Milliseconds 500
     $od = Invoke-Browser @{ cmd = "chatPlace" }
@@ -604,7 +613,7 @@ try {
     [System.IO.File]::WriteAllBytes($photoPath, $camera)
     Check ([System.Text.Encoding]::ASCII.GetString($camera).Contains("GPSLAT-SECRET")) ("CONTROL: the picture picked carries a camera block with a location marker (" + $camera.Length + " bytes)")
     # Sent while he reads back: HIS OWN PHOTO, SENT, takes him to the bottom, as his own line does.
-    $null = Invoke-Browser @{ cmd = "chatScrollTo"; dist = 1500 }
+    $null = Invoke-BrowserMust @{ cmd = "chatScrollTo"; dist = 1500 }
     $pp = Invoke-Browser @{ cmd = "chatPhoto"; path = $photoPath; mailbox = $mailbox; parts = 2 }
     $pd = Invoke-Browser @{ cmd = "chatPlace" }
     Check ($pp.ok -and $pd.ok -and $pd.value.dist -le 1 -and -not $pd.value.jumpShown) ("his own photo, sent while scrolled up, takes him to the bottom (" + $(if ($pd.ok) { ConvertTo-Json $pd.value -Compress -Depth 4 } else { $pd.reason }) + ")")
