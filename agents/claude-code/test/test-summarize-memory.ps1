@@ -63,22 +63,24 @@ function New-BigTranscript {
 
 function Measure-HordeLiveBytes {
     # The most bytes the summary of -File ever held live, in a child process that forces a collection
-    # every 5,000 records: { bytes; records; state }.
-    param([string]$File)
+    # every 5,000 records: { bytes; records; state }. -Retain makes the child keep every record it is
+    # handed, as M1 did (a list of records): the fault the checks below must catch (T-0579).
+    param([string]$File, [switch]$Retain)
     $script = Join-Path $work "live.ps1"
     [System.IO.File]::WriteAllText($script, @"
-param([string]`$Root, [string]`$File)
+param([string]`$Root, [string]`$File, [string]`$Retain)
 foreach (`$f in @("Tristate", "ReadShared", "Home", "Transcript", "Price", "Metrics", "MetricsStore", "MetricsReport")) { . (Join-Path `$Root ("core\" + `$f + ".ps1")) }
 foreach (`$a in (Get-HordeTranscriptAdapterFiles -Root `$Root)) { . `$a }
 `$acc = New-HordeMetricsAccumulator -PriceTable (New-HordeAbsent -Note "not priced")
 `$base = [GC]::GetTotalMemory(`$true)
-`$probe = [pscustomobject]@{ into = `$acc; n = 0; peak = [long]0 }
-`$probe | Add-Member -MemberType ScriptMethod -Name Add -Value { param(`$r) `$this.into.Add(`$r); `$this.n++; if ((`$this.n % 5000) -eq 0) { `$m = [GC]::GetTotalMemory(`$true); if (`$m -gt `$this.peak) { `$this.peak = `$m } } }
+`$keep = `$null; if (`$Retain -eq "yes") { `$keep = New-Object System.Collections.ArrayList }
+`$probe = [pscustomobject]@{ into = `$acc; n = 0; peak = [long]0; keep = `$keep }
+`$probe | Add-Member -MemberType ScriptMethod -Name Add -Value { param(`$r) `$this.into.Add(`$r); if (`$null -ne `$this.keep) { [void]`$this.keep.Add(`$r) }; `$this.n++; if ((`$this.n % 5000) -eq 0) { `$m = [GC]::GetTotalMemory(`$true); if (`$m -gt `$this.peak) { `$this.peak = `$m } } }
 `$read = Read-HordeTranscript -Path `$File -Into `$probe
 `$m = [GC]::GetTotalMemory(`$true); if (`$m -gt `$probe.peak) { `$probe.peak = `$m }
 "LIVE " + (`$probe.peak - `$base) + " " + `$probe.n + " " + `$read.state
 "@)
-    $psi = New-Object System.Diagnostics.ProcessStartInfo "powershell.exe", ("-NoProfile -ExecutionPolicy Bypass -File `"" + $script + "`" -Root `"" + $root + "`" -File `"" + $File + "`"")
+    $psi = New-Object System.Diagnostics.ProcessStartInfo "powershell.exe", ("-NoProfile -ExecutionPolicy Bypass -File `"" + $script + "`" -Root `"" + $root + "`" -File `"" + $File + "`" -Retain " + $(if ($Retain) { "yes" } else { "no" }))
     $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.CreateNoWindow = $true
     $p = [System.Diagnostics.Process]::Start($psi)
     $errTask = $p.StandardError.ReadToEndAsync()
@@ -118,15 +120,31 @@ try {
         New-Item -ItemType Directory -Path (Split-Path -Parent $file) -Force | Out-Null
         New-BigTranscript -Path $file -Pairs $size.pairs -Short:([bool]$size.short)
         $mb = [math]::Round((Get-Item -LiteralPath $file).Length / 1MB)
+        if ($size.name -ceq "small") {
+            # The small file is not run for a peak (T-0579: the peak of one run is the collector's choice, and the
+            # old "large minus small under 50 MB" compared two of them: -20 to +81 MB at one commit). It is the
+            # fault's file: the summary run so that it KEEPS every record, as M1 did, must be caught by the
+            # same rule that clears the large file below.
+            $keptSmall = Measure-HordeLiveBytes -File $file -Retain
+            $smallMB = $mb
+            Write-Host ("MEMORY small: file " + $mb + " MB; a summary that keeps every record held " + [math]::Round($keptSmall.bytes / 1MB, 1) + " MB live (" + $keptSmall.state + ")")
+            Remove-Item -LiteralPath $file -Force
+            continue
+        }
         $r = Measure-Peak -HordeArgs @("metrics", "summarize", $file)
         Write-Host ("MEMORY " + $size.name + ": file " + $mb + " MB, " + ($size.pairs * 2) + " lines; summarize peak working set " + $r.peakMB + " MB, private " + $r.privateMB + " MB, in " + $r.seconds + " s; exit " + $r.code)
         Check ($r.code -eq 0) ("summarize of the " + $size.name + " file exits 0")
         $calls = $size.pairs.ToString("N0", [System.Globalization.CultureInfo]::InvariantCulture)
         Check ($r.out -match ("claude-opus-5-5\s.*\s" + [regex]::Escape($calls) + "\s+" + [regex]::Escape($calls) + "\s")) ("CONTROL: it read the whole file (" + $calls + " calls and tool calls)")
         $rows += [pscustomobject]@{ name = $size.name; MB = $mb; pairs = $size.pairs; peakMB = $r.peakMB; privateMB = $r.privateMB }
+        if ($size.name -ceq "large") {
+            # What the summary holds live on the large file: forced collections, so it is bytes, not the collector's room.
+            $keptLarge = Measure-HordeLiveBytes -File $file
+            Write-Host ("MEMORY large: the summary held at most " + [math]::Round($keptLarge.bytes / 1MB, 1) + " MB live over " + $keptLarge.records + " records (" + $keptLarge.state + ")")
+        }
         Remove-Item -LiteralPath $file -Force
     }
-    $f = $rows[0]; $s = $rows[1]; $l = $rows[2]
+    $f = $rows[0]; $l = $rows[1]
     # WHAT IS KEPT PER RESPONSE, measured as live bytes rather than as a process peak. A process peak is
     # the collector's choice as much as ours: repeated four times on the always-on box (2026-10-02, at
     # 6d69979), 10,000 and 60,000 short responses peaked alike at 213-238 MB private, a per-response slope
@@ -150,7 +168,19 @@ try {
     Check ($perPair -lt $perResponseLimit) ("it keeps at most " + $perResponseLimit + " bytes per response (" + $perPair + ")")
     Check ($l.MB -ge 120) ("CONTROL: the large file is the size the target names (" + $l.MB + " MB)")
     Check (($l.peakMB - $f.peakMB) -lt $overFloorMB) ("the peak on the large file is within " + $overFloorMB + " MB of the floor (" + $l.peakMB + " MB against " + $f.peakMB + " MB; M1 measured 1,734 MB)")
-    Check (($l.peakMB - $s.peakMB) -lt 50) ("the peak does not grow with the file: +" + ($l.peakMB - $s.peakMB) + " MB for " + ($l.MB - $s.MB) + " MB more transcript")
+    # DOES WHAT IS HELD GROW WITH THE FILE? (T-0579) Not asked of two process peaks. Measured 2026-12-08 on 5.1 at
+    # one commit, the peak working set of the 33 MB and the 133 MB file, seven readings each: large minus small
+    # -67 to +61 MB (the nightly net saw -20 to +81 at 4c47d64f), against a limit of 50. So it is asked of live
+    # bytes after forced collections, against the SIZE of the file: the streaming summary held 21 MB live on the
+    # 133 MB file (O(responses), bounded above per response); a summary that keeps every record held 345 MB live
+    # on the 33 MB file. The limit is half the file's size (66 MB and 16 MB), so the same rule clears the first
+    # and catches the second with a factor of three or more either side.
+    $keptLimitLarge = [math]::Round($l.MB / 2)
+    $keptLimitSmall = [math]::Round($smallMB / 2)
+    Check ($keptLarge.state -eq "known" -and $keptLarge.records -eq 120000) "CONTROL: the live measurement read the large file whole (120,000 records)"
+    Check ($keptSmall.state -eq "known" -and $keptSmall.records -eq 30000) "CONTROL: the kept-records run read the small file whole (30,000 records)"
+    Check (($keptSmall.bytes / 1MB) -ge $keptLimitSmall) ("CONTROL: a summary that keeps every record is caught by the rule: it held " + [math]::Round($keptSmall.bytes / 1MB, 1) + " MB live of a " + $smallMB + " MB file, limit " + $keptLimitSmall + " MB")
+    Check (($keptLarge.bytes / 1MB) -lt $keptLimitLarge) ("what the summary holds does not grow with the file: " + [math]::Round($keptLarge.bytes / 1MB, 1) + " MB live of a " + $l.MB + " MB file, under " + $keptLimitLarge + " MB (half the file)")
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
