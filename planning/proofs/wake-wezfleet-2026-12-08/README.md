@@ -6,6 +6,8 @@ only: the user's home path is written `%USERPROFILE%` and the user name `USERNAM
 character outside ASCII (box-drawing, spinner glyphs, an accented letter) is written ASCII-only
 (`[uXXXX]` for a glyph; a box-drawing line is a run of `-`). Line endings are LF.
 
+The `.md` files in `evidence/` are raw captured outputs (pane text, journal lines, registry JSON), stored as `.md` only because `planning/` allows just `.md` and `.html`. They are evidence, not documents, and not data the repository reads.
+
 ## Who witnesses it
 
 The witness is the fresh reviewer who did not write the code and who reads these files. Nobody who ran
@@ -50,14 +52,15 @@ The name of another agent host that the fleet's listings carry is written `<othe
 
 ## What this run does NOT show
 
-- reach.unseen, the PROCESS route. The nudge finds a pane from the fleet's registry first and from the
+- reach.unseen: THE YES COVERS THE REGISTRY ROUTE ONLY (the case after a real restore, where each session's
+  SessionStart hook re-registers its pane). The PROCESS route (registry stale) stays an open item, tracked in
+  the ledger under T-0116. Detail: the nudge finds a pane from the fleet's registry first and from the
   session's process only when the registry is stale (a session restored and not seen since). Here the
   resumed session's SessionStart hook re-registered its new pane before the pass (p6-registry: pane
   74, lastSeen 15:40:11Z), so the registry route found it ("found by registry" in p6-stdout). The
   process route has NO real-world proof: forcing it would have meant editing the fleet's registry, and
-  that was ruled out. Shown as defined (resumed, no turn since, rung) through the registry route. The
-  reviewer decides whether that is `yes` or `unverified`; reverting it is one word in
-  `wakers/wezfleet/capabilities.json`.
+  that was ruled out. Shown as defined (resumed, no turn since, rung) through the registry route. If it
+  ever fails in practice, reverting is one word in `wakers/wezfleet/capabilities.json`.
 - The fleet's exit helper reported "TEXT LEFT BEHIND ... could not be read" for the two /exit calls
   (p5-exit, end-exit): the pane had already gone, so its box could not be read after the exit. The
   session's own state afterwards (p5-state-after, end-state: reachable unknown, liveness-unknown) and
