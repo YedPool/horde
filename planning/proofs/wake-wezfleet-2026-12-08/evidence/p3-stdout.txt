@@ -1,4 +1,4 @@
 wake: PROOF - PROOF - PROOF - ONE PASS, AND AT MOST ONE REAL NUDGE, TO THE SESSION 08e0f8a7-2a46-448c-a911-eb3ae8af0bec AND NO OTHER, through the waker 'wezfleet', then it ends. WATCH THAT SESSION: UNVERIFIED, and what this pass is here to show: nudge.pointer-only, state.box, state.turn, reach.unseen, nudge.guarded, state.limit, state.between-turns. Nothing is posted: the restore source and the tells stay shadow
 wake: this watcher holds session 208516bf-0a10-4463-adc0-f367de4cfafa as its own - the session it was started from - and never nudges it
-wake: skip-unknown restore:codex unknown - the restore source left out the codex sessions, whose listing is not whole: there is no codex control directory at %USERPROFILE%\Documents\Code\.wezfleet\codex-sessions; that is unknown, not an empty fleet
+wake: skip-unknown restore:<other-host> unknown - the restore source left out the <other-host> sessions, whose listing is not whole: there is no <other-host> control directory at %USERPROFILE%\Documents\Code\.wezfleet\<other-host>-sessions; that is unknown, not an empty fleet
 wake: pass 1 done, 1 journal line(s), PROOF

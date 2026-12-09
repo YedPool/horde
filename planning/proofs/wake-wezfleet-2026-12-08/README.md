@@ -45,7 +45,8 @@ agrees they show it.
 Setup and housekeeping files: pass0-gate, pass0-status, passS-gate, passS-spawn, passS-state,
 passS-pane (the throwaway started; the shadow watcher fresh before the first pass), `*-gate` (the
 founder-idle and free-memory check made before each pass), end-exit, end-state, end-status (the
-session ended and the shadow heartbeat still fresh).
+session ended and the shadow heartbeat still fresh), p4-exit, p4-state-end, p4-pane-end (the pass 4 session ended).
+The name of another agent host that the fleet's listings carry is written `<other-host>` in these files.
 
 ## What this run does NOT show
 
