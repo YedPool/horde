@@ -1,7 +1,7 @@
 # T-0116: the wezfleet waker, shown against the fleet's real command (2026-12-08)
 
 This folder is the evidence that moved six capabilities of `wakers/wezfleet/capabilities.json` from
-`unverified` to `yes`. The files in `evidence/` are the run's own output, copied with two changes
+`unverified` to `yes`. The files in `evidence/` are the run's own output, copied, each as a plain-text `.md` file (the repository's `planning/` folder holds only `.md` and `.html`), with two changes
 only: the user's home path is written `%USERPROFILE%` and the user name `USERNAME`, and every
 character outside ASCII (box-drawing, spinner glyphs, an accented letter) is written ASCII-only
 (`[uXXXX]` for a glyph; a box-drawing line is a run of `-`). Line endings are LF.
@@ -26,7 +26,7 @@ agrees they show it.
   the pass (`readstate`: form A, the whole-fleet row, and form B, the one-pane read) and the nudge
   call was made straight at the session (`nudge-direct`: the waker's own nudge function, the identical
   call the watcher makes). Those two helpers are not in the repository; their output is in `evidence/`.
-- The body of each mail posted (the marker word it carried) is in `evidence/mail<N>-body.txt`.
+- The body of each mail posted (the marker word it carried) is in `evidence/mail<N>-body.md`.
 - A pane's earlier turns stay on screen, so an earlier mail's marker word can appear in a later
   capture. What counts is the typed line, and the typed line is the same one pointer line each time:
   it names the mail id and none of the body.
