@@ -1221,7 +1221,7 @@ exit $code
     Check ($mt.code -eq 0 -and $mtM.Success -and $mtM.Groups[1].Value -ceq ($mtFull.Substring(0, $mtFull.Length - 4) + ".mail.txt")) ("T-0577: the tell is given the mail copy beside the report, not the report file (" + $mtM.Groups[1].Value + ")")
     Check ($mt.report.Length -gt 400 -and $mt.report -notlike "*...cut*" -and $mt.report -like "*REPO Fix/Mt*") ("T-0577: the report file is whole though the mail limit is 100 (" + $mt.report.Length + " characters, no cut marker)")
     Check ($mtMail.TrimEnd() -like ("*Full report: " + $mtFull) -and $mt.report.TrimEnd() -notlike ("*Full report: *")) "T-0577: the mail copy ends with the full report's path, the report file does not"
-    Check ($mt.report -like "*postmerge-net*" -and $mtMail -like "*postmerge-net*") "T-0577: the report rewritten with the status result is rewritten in the mail copy too (second write site)"
+    Check ($mt.report -like "*success posted*" -and $mtMail -like "*success posted*" -and $mtMail -notlike "*posting next*") "T-0577: the report rewritten with the status result is rewritten in the mail copy too (second write site)"
     if (Test-Path -LiteralPath $mailRec) { Remove-Item -LiteralPath $mailRec -Force }
     $mb = Invoke-StatusNight -Name "Mb" -Token $stPlant -TellStub $mailStub -BlockMail
     $mbRt = $(if (Test-Path -LiteralPath $mailRec) { [System.IO.File]::ReadAllText($mailRec) } else { "" })
