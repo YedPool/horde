@@ -1303,11 +1303,11 @@ exit $code
     if (Test-Path -LiteralPath ($a1.stateFile + ".seeded")) { Remove-Item -LiteralPath ($a1.stateFile + ".seeded") -Force }
     $a2 = Invoke-AccNight -Dir $aDir -Name "Sa"
     $a2o = ConvertFrom-HordeJson $a2.state
-    $a2names = @($(if ($a2o.PSObject.Properties["acceptedReds"] -and $null -ne $a2o.acceptedReds) { $a2o.acceptedReds.PSObject.Properties.Name } else { @() }))
+    $a2names = @($(if ($a2o.PSObject.Properties["acceptedReds"] -and $null -ne $a2o.acceptedReds) { $a2o.acceptedReds.PSObject.Properties | ForEach-Object { $_.Name } } else { @() }))
     Check ($a2names.Count -ge 1 -and $a2o.acceptedReds.($a2names[0]).by -ceq "seed") ("T-0562 (saved set): night 2 seeds the still-red units into state.json (" + ($a2names -join ",") + ")")
     $a3 = Invoke-AccNight -Dir $aDir -Name "Sa"
     $a3o = ConvertFrom-HordeJson $a3.state
-    $a3names = @($(if ($a3o.PSObject.Properties["acceptedReds"] -and $null -ne $a3o.acceptedReds) { $a3o.acceptedReds.PSObject.Properties.Name } else { @() }))
+    $a3names = @($(if ($a3o.PSObject.Properties["acceptedReds"] -and $null -ne $a3o.acceptedReds) { $a3o.acceptedReds.PSObject.Properties | ForEach-Object { $_.Name } } else { @() }))
     Check ($a3names.Count -eq $a2names.Count -and $a3names.Count -ge 1) ("T-0562 (saved set): night 3 still holds the seeded set in state.json (" + ($a3names -join ",") + ")")
     Check ($a3.report -like "*accepted red:*" -and $a3.report -notlike "*not accepted*" -and $a3.report -notlike "*accepted-reds set is missing*") ("T-0562 (saved set): night 3 lists the units as accepted red, none as not accepted (" + (@($a3.report -split "`n" | Where-Object { $_ -like "*accepted*" }) -join " | ") + ")")
     Check ($a3.sent.Count -eq 1 -and $a3.sent[0] -like '*"state":"success"*') ("T-0562 (saved set): night 3 posts success, every red is accepted (" + ($a3.sent -join " | ") + ")")
