@@ -1266,6 +1266,63 @@ exit $code
     Check ($s11.sent.Count -eq 0 -and $s11.log -like "*Fix/Sy*could not be saved*no commit status posted*") ("T-0562 (review 2): a state that cannot be saved posts nothing, and the log says so (" + $s11.sent.Count + ": " + (@($s11.log -split "`n" | Where-Object { $_ -like "*saved*" }) -join " | ") + ")")
     $s12 = Invoke-StatusNight -Name "Sd" -Token $stPlant -DropAccepted
     Check ($s12.report -like "*accepted-reds set is missing*never seeded again*" -and $s12.state -like '*"acceptedReds"*') ("T-0562 (review 2): a set dropped after the seed is treated as empty and said in the report, and is written back empty (" + (@($s12.report -split "`n" | Where-Object { $_ -like "*accepted*" }) -join " | ") + ")")
+    # T-0562 (follow-up): the accepted-reds set must be SAVED by every night. Mutant status-acceptance-not-saved drops it from the save: the next night then reads
+    # an empty set (the marker says it was seeded) and every still-red unit turns unaccepted. Real nights through the tool, red on every night.
+    function Invoke-AccNight { param([string]$Dir, [string]$Name, [string]$Night)
+        $wrA = Join-Path $Dir "wr"; $tdirA = Join-Path $Dir "secrets"; $senderA = Join-Path $Dir "sender.ps1"
+        $argsA = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $root "tools\NightlyNet.ps1"), "-NoTell", "-CoverageFloorPercent", "0", "-WorkRoot", $wrA, "-HeavySlotScript", $bcGate, "-Repos", ("Fix/" + $Name + ":pytest:main"), "-BisectReserveMinutes", "0", "-RunSeconds", "60", "-LongRunSeconds", "60", "-AtTime", $qNight.ToString("s"), "-MutexName", ("Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N")), "-StatusTokenDir", $tdirA, "-StatusSender", $senderA)
+        $sentA = Join-Path $Dir "sent.txt"; if (Test-Path -LiteralPath $sentA) { Remove-Item -LiteralPath $sentA -Force }
+        $outA = @(& $exe $argsA); $codeA = $LASTEXITCODE
+        $rfA = Join-Path $wrA ("reports\" + $qNight.ToString("yyyy-MM-dd") + ".txt")
+        $stA = Join-Path (Join-Path $wrA ("Fix__" + $Name)) "state.json"
+        return [pscustomobject]@{ code = $codeA; stateFile = $stA
+            state = $(if (Test-Path -LiteralPath $stA) { [System.IO.File]::ReadAllText($stA) } else { "" })
+            report = $(if (Test-Path -LiteralPath $rfA -PathType Leaf) { [System.IO.File]::ReadAllText($rfA) } else { "" })
+            sent = @($(if (Test-Path -LiteralPath $sentA) { Get-Content -LiteralPath $sentA } else { @() })) }
+    }
+    function New-AccFixture { param([string]$Name)
+        $dirA = Join-Path $bc ("acc-" + $Name); [void][System.IO.Directory]::CreateDirectory($dirA)
+        $orgA = Join-Path $dirA "origin"; [void][System.IO.Directory]::CreateDirectory($orgA)
+        [void](Git $orgA @("init", "-q", "-b", "main")); [System.IO.File]::WriteAllText((Join-Path $orgA "a.txt"), "base"); [void](Git $orgA @("add", "-A")); [void](Git $orgA @("commit", "-q", "-m", "base"))
+        & git.exe clone -q $orgA (Join-Path (Join-Path $dirA "wr") ("Fix__" + $Name + "\tree")); if ($LASTEXITCODE -ne 0) { throw "clone failed" }
+        $tdirA = Join-Path $dirA "secrets"; [void][System.IO.Directory]::CreateDirectory($tdirA)
+        [System.IO.File]::WriteAllText((Join-Path $tdirA "github-status.fix.token"), $stPlant)
+        [System.IO.File]::WriteAllText((Join-Path $dirA "sender.ps1"), ('param([string]$Uri, $Headers, [string]$Body, [int]$TimeoutSeconds)' + "`r`n" + 'Add-Content -LiteralPath (Join-Path $PSScriptRoot "sent.txt") -Value ($Uri + " " + $Body)' + "`r`n"))
+        return $dirA
+    }
+    if (Test-Path -LiteralPath (Join-Path $bc "giveup.txt")) { Remove-Item -LiteralPath (Join-Path $bc "giveup.txt") -Force }
+    [System.IO.File]::WriteAllText((Join-Path $bc "exit.txt"), "1")
+    # (a) the seed: night 1 saves a state; the field and the marker are taken away (the state of the net before T-0562); night 2 seeds the red units; night 3 must still hold them.
+    $aDir = New-AccFixture -Name "Sa"
+    $a1 = Invoke-AccNight -Dir $aDir -Name "Sa"
+    $a1o = ConvertFrom-HordeJson $a1.state
+    $aUnits = @($a1o.units.PSObject.Properties.Name)
+    Check ($aUnits.Count -ge 1) ("T-0562 (saved set): the fixture night has a red unit to accept (" + ($aUnits -join ",") + ")")
+    $a1o2 = [ordered]@{ lastTip = "" + $a1o.lastTip; units = $a1o.units; pending = @() }
+    [System.IO.File]::WriteAllText($a1.stateFile, ($a1o2 | ConvertTo-Json -Depth 4))
+    if (Test-Path -LiteralPath ($a1.stateFile + ".seeded")) { Remove-Item -LiteralPath ($a1.stateFile + ".seeded") -Force }
+    $a2 = Invoke-AccNight -Dir $aDir -Name "Sa"
+    $a2o = ConvertFrom-HordeJson $a2.state
+    $a2names = @($(if ($a2o.PSObject.Properties["acceptedReds"] -and $null -ne $a2o.acceptedReds) { $a2o.acceptedReds.PSObject.Properties | ForEach-Object { $_.Name } } else { @() }))
+    Check ($a2names.Count -ge 1 -and $a2o.acceptedReds.($a2names[0]).by -ceq "seed") ("T-0562 (saved set): night 2 seeds the still-red units into state.json (" + ($a2names -join ",") + ")")
+    $a3 = Invoke-AccNight -Dir $aDir -Name "Sa"
+    $a3o = ConvertFrom-HordeJson $a3.state
+    $a3names = @($(if ($a3o.PSObject.Properties["acceptedReds"] -and $null -ne $a3o.acceptedReds) { $a3o.acceptedReds.PSObject.Properties | ForEach-Object { $_.Name } } else { @() }))
+    Check ($a3names.Count -eq $a2names.Count -and $a3names.Count -ge 1) ("T-0562 (saved set): night 3 still holds the seeded set in state.json (" + ($a3names -join ",") + ")")
+    Check ($a3.report -like "*accepted red:*" -and $a3.report -notlike "*not accepted*" -and $a3.report -notlike "*accepted-reds set is missing*") ("T-0562 (saved set): night 3 lists the units as accepted red, none as not accepted (" + (@($a3.report -split "`n" | Where-Object { $_ -like "*accepted*" }) -join " | ") + ")")
+    Check ($a3.sent.Count -eq 1 -and $a3.sent[0] -like '*"state":"success"*') ("T-0562 (saved set): night 3 posts success, every red is accepted (" + ($a3.sent -join " | ") + ")")
+    # (b) the explicit act: a red accepted through Accept-NightlyRed.ps1 between nights survives the next night's save, and the night after.
+    $bDir = New-AccFixture -Name "Sb"
+    $b1 = Invoke-AccNight -Dir $bDir -Name "Sb"
+    $bUnit = @(@((ConvertFrom-HordeJson $b1.state).units.PSObject.Properties.Name) | Where-Object { $_ -like "pytest-node|*" })[0]
+    $bAcc = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\nightly\Accept-NightlyRed.ps1") -Repo "Fix/Sb" -Unit $bUnit -Task "T-9999" -By "U" -Reason "fixture red" -WorkRoot (Join-Path $bDir "wr") -MutexName ("Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N")))
+    Check ($LASTEXITCODE -eq 0 -and (($bAcc -join " ") -like "accepted:*")) ("T-0562 (saved set): Accept-NightlyRed accepts the fixture red (" + ($bAcc -join " ") + ")")
+    $b2 = Invoke-AccNight -Dir $bDir -Name "Sb"
+    $b2o = ConvertFrom-HordeJson $b2.state
+    Check ($b2o.PSObject.Properties["acceptedReds"] -and $null -ne $b2o.acceptedReds -and $b2o.acceptedReds.PSObject.Properties[$bUnit] -and $b2o.acceptedReds.$bUnit.task -ceq "T-9999" -and $b2o.acceptedReds.$bUnit.by -ceq "U") "T-0562 (saved set): the red accepted by hand is still in state.json after the next night's save, with its task and author"
+    Check ($b2.report -like "*accepted red:*T-9999*" -and $b2.report -notlike "*not accepted*" -and $b2.sent.Count -eq 1 -and $b2.sent[0] -like '*"state":"success"*') ("T-0562 (saved set): the next night treats the hand-accepted red as accepted and posts success (" + ($b2.sent -join " | ") + ")")
+    $b3 = Invoke-AccNight -Dir $bDir -Name "Sb"
+    Check ($b3.report -like "*accepted red:*T-9999*" -and $b3.sent.Count -eq 1 -and $b3.sent[0] -like '*"state":"success"*') "T-0562 (saved set): and the night after that, the set was saved again"
     $s10 = Invoke-StatusNight -Name "Sx" -Token $stPlant -BlockReport
     Check ($s10.code -eq 1 -and $s10.sent.Count -eq 0) ("T-0562: a night whose report could not be written posts nothing (exit " + $s10.code + ")")
     # T-0562 (review): guards that answer "nothing owed" while merges came into a horde repo are an anomaly (every merge into horde goes through
