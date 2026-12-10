@@ -12,8 +12,8 @@
            Find = '$told = Send-NightlyReport $tellFile $file'
            Replace = '$told = Send-NightlyReport $file $file' }
         @{ Name = 'second-site-leaves-the-mail-copy-stale'
-           Find = '            $tellFile = Write-NightlyMailCopy'
-           Replace = '            $null = Write-NightlyMailCopy' }
+           Find = '            $tellFile = Write-NightlyMailCopy -Body $body -File $file -MailFile $mailFile'
+           Replace = '            $tellFile = $mailFile' }
         @{ Name = 'mail-copy-failure-fails-the-night'
            Find = '        return $File'
            Replace = '        throw "mail copy"' }
