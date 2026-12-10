@@ -1195,7 +1195,11 @@ exit $code
         $tellArgs = @(); $common2 = $common
         if ($TellStub -ne "") { $common2 = @($common | Where-Object { $_ -cne "-NoTell" }); $tellArgs += @("-TellProgram", $TellStub, "-TellRetrySeconds", "0") }
         if ($MailLimit -gt 0) { $tellArgs += @("-MailLimit", [string]$MailLimit) }
-        if ($BlockMail) { [void][System.IO.Directory]::CreateDirectory((Join-Path $wr ("reports\" + $qNight.ToString("yyyy-MM-dd") + ".mail.txt"))) }
+        if ($BlockMail) {
+            $bmPath = Join-Path $wr ("reports\" + $qNight.ToString("yyyy-MM-dd") + ".mail.txt")
+            if (Test-Path -LiteralPath $bmPath -PathType Leaf) { Remove-Item -LiteralPath $bmPath -Force }
+            [void][System.IO.Directory]::CreateDirectory($bmPath)
+        }
         $out = @(& $exe @($common2 + @("-AtTime", $when, "-MutexName", $mx) + $extra + $More + $tellArgs))
         $code = $LASTEXITCODE
         $sent = Join-Path $dir "sent.txt"
