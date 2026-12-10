@@ -541,10 +541,11 @@ function Invoke-HordeNightlyTell {
     # (left loose it would join the return value, T-0331 N1), and each line of it goes to -Say, so the log keeps the
     # program's reason and mail id (review of PR 380, finding 7). -Say is a scriptblock taking one line.
     # Each try is time-boxed (-TimeoutSeconds, Invoke-HordeNightlyProcess): a tell that hangs is a failed try.
-    param([string]$Program, [string]$Target, [string]$File, [scriptblock]$Say = { param($l) }, [switch]$NoTell, [int]$Tries = 3, [int]$RetrySeconds = 120, [int]$TimeoutSeconds = 300)
+    param([string]$Program, [string]$Target, [string]$File, [string]$ReportPath = "", [scriptblock]$Say = { param($l) }, [switch]$NoTell, [int]$Tries = 3, [int]$RetrySeconds = 120, [int]$TimeoutSeconds = 300)
+    if ($ReportPath -eq "") { $ReportPath = $File }
     if ($NoTell) { return 0 }
     $cmd = Get-Command $Program -CommandType Application, ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($null -eq $cmd) { & $Say ("the tell program '" + $Program + "' is not on the PATH, the report is at " + $File); return 3 }
+    if ($null -eq $cmd) { & $Say ("the tell program '" + $Program + "' is not on the PATH, the report is at " + $ReportPath); return 3 }
     for ($try = 1; $try -le [math]::Max(1, $Tries); $try++) {
         $code = $null
         try {
@@ -555,8 +556,8 @@ function Invoke-HordeNightlyTell {
         } catch { & $Say ("the tell to " + $Target + " threw: " + $_.Exception.Message) }
         $what = Get-HordeNightlyTellOutcome $code
         if ($what -ceq "told") { & $Say ("report sent to " + $Target + " (exit " + $code + ")"); return 0 }
-        if ($what -ceq "unconfirmed") { & $Say ("the tell to " + $Target + " is unconfirmed (exit 2), not resent: the report is at " + $File); return 3 }
-        & $Say ("the tell to " + $Target + " failed with exit " + $code + " (try " + $try + " of " + $Tries + "), the report is at " + $File)
+        if ($what -ceq "unconfirmed") { & $Say ("the tell to " + $Target + " is unconfirmed (exit 2), not resent: the report is at " + $ReportPath); return 3 }
+        & $Say ("the tell to " + $Target + " failed with exit " + $code + " (try " + $try + " of " + $Tries + "), the report is at " + $ReportPath)
         if ($try -lt $Tries -and $RetrySeconds -gt 0) { Start-Sleep -Seconds $RetrySeconds }
     }
     return 3
@@ -791,7 +792,7 @@ function New-HordeNightlyMailBody {
     $protected = @{}
     $cur = -1; $count = 0
     for ($i = 0; $i -lt $n; $i++) {
-        if ($src[$i] -like "REPO *") { $cur = $count; $count++; $protected[$cur] = $false }
+        if ($src[$i] -clike "REPO *") { $cur = $count; $count++; $protected[$cur] = $false }
         $sec[$i] = $cur
         if ($cur -ge 0) {
             $l = $src[$i]
@@ -802,7 +803,7 @@ function New-HordeNightlyMailBody {
     }
     $tier = New-Object 'int[]' $n         # 0 = never cut, 1 accepted red, 2 still red, 3 other low-value
     for ($i = 0; $i -lt $n; $i++) {
-        if ($sec[$i] -lt 0 -or $protected[$sec[$i]] -or $src[$i] -like "REPO *" -or $src[$i].Trim() -eq "") { continue }
+        if ($sec[$i] -lt 0 -or $protected[$sec[$i]] -or $src[$i] -clike "REPO *" -or $src[$i].Trim() -eq "") { continue }
         if ($src[$i] -like "accepted red:*") { $tier[$i] = 1 }
         elseif ($src[$i] -like "still red:*") { $tier[$i] = 2 }
         elseif ($src[$i] -like "note:*") { $tier[$i] = 3 }

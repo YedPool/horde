@@ -241,5 +241,14 @@
         @{ Name = "mail-body-incomplete-section-not-protected"
            Find = 'if ($l -like "INCOMPLETE:*") { $protected[$cur] = $true }'
            Replace = 'if ($l -like "INCOMPLETE-NOT:*") { $protected[$cur] = $true }' }
+        @{ Name = "mail-body-newly-red-section-not-protected"
+           Find = 'last night\): (\d+),'') { if ([int]$Matches[1] -gt 0)'
+           Replace = 'last night\): (\d+),'') { if ([int]$Matches[1] -gt 99)' }
+        @{ Name = "mail-body-drops-the-over-limit-note"
+           Find = 'if ($text.Length -gt $Limit) { $text = & $build $true }'
+           Replace = 'if ($false) { $text = & $build $true }' }
+        @{ Name = "mail-body-drops-the-full-report-tail"
+           Find = 'if ($tail -ne "") { $out.Add($tail) }'
+           Replace = 'if ($false) { $out.Add($tail) }' }
     )
 }

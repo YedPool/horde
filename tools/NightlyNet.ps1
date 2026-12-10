@@ -104,6 +104,7 @@ param(
     [int]$MaxBisectRuns = 40,
     [ValidateRange(0, 120)][int]$ReportReserveMinutes = 15,
     [ValidateRange(0, 900)][int]$TellRetrySeconds = 120,
+    [ValidateRange(100, 100000)][int]$MailLimit = 6000,
     [ValidateRange(30, 3600)][int]$GitSeconds = 900,
     [string]$MutexName = "Global\HordeNightlyNet",
     [string]$NetClaimName = "",
@@ -684,8 +685,22 @@ Write-NightlyNetLine ("nightly net " + $Date + ": window " + $(if ($inWindow) { 
 
 function Send-NightlyReport {
     # Tell M (core Invoke-HordeNightlyTell): 0 told, 3 not told, the report stays in the report folder.
-    param([string]$File)
-    return (Invoke-HordeNightlyTell -Program $TellProgram -Target $Target -File $File -NoTell:$NoTell -RetrySeconds $TellRetrySeconds -TimeoutSeconds 300 -Say { param($l) Write-NightlyNetLine $l })
+    # -ReportPath is the full report file, named in the log when the tell fails; -File is what is sent (the mail copy, T-0577).
+    param([string]$File, [string]$ReportPath = "")
+    return (Invoke-HordeNightlyTell -Program $TellProgram -Target $Target -File $File -ReportPath $ReportPath -NoTell:$NoTell -RetrySeconds $TellRetrySeconds -TimeoutSeconds 300 -Say { param($l) Write-NightlyNetLine $l })
+}
+
+function Write-NightlyMailCopy {
+    # T-0577: writes the mail copy beside the full report and returns the file to tell. The report file is already written whole; a mail
+    # copy that cannot be written is logged and the FULL report is told instead, so a finished night never turns FAILED because of it.
+    param([string]$Body, [string]$File, [string]$MailFile)
+    try {
+        [System.IO.File]::WriteAllText($MailFile, (New-HordeNightlyMailBody -Report $Body -Limit $MailLimit -FullPath $File) + "`n")
+        return $MailFile
+    } catch {
+        Write-NightlyNetLine ("the mail copy could not be written, the full report is told instead: " + (ConvertTo-HordeNightlyText ("" + $_.Exception.Message)))
+        return $File
+    }
 }
 
 if (-not $inWindow -and -not $Plan) {
@@ -810,7 +825,7 @@ try {
     $file = Join-Path $ReportDir ($Date + ".txt")
     $mailFile = Get-HordeNightlyMailPath -ReportPath $file
     [System.IO.File]::WriteAllText($file, $body + "`n")
-    [System.IO.File]::WriteAllText($mailFile, (New-HordeNightlyMailBody -Report $body -Limit 6000 -FullPath $file) + "`n")
+    $tellFile = Write-NightlyMailCopy -Body $body -File $file -MailFile $mailFile
     Write-NightlyNetLine ("report written: " + $file)
     # Released here, after the bisects and the report (T-0447): the night of 2026-11-08 released it before its bisects, two
     # lanes' retry loops took the slot within a second, and the night's only bisect gave up after 900 s. A bisect step may
@@ -838,13 +853,13 @@ try {
         try {
             $body = New-HordeNightlyReport -Date $Date -Repos $repoRows -Memory $memory -AppLines @($script:AppCloser.lines) -CoverageFloorPercent $CoverageFloorPercent -StatusLines $postLines
             [System.IO.File]::WriteAllText($file, $body + "`n")
-            [System.IO.File]::WriteAllText($mailFile, (New-HordeNightlyMailBody -Report $body -Limit 6000 -FullPath $file) + "`n")
+            $tellFile = Write-NightlyMailCopy -Body $body -File $file -MailFile $mailFile
         } catch { Write-NightlyNetLine ("the report could not be rewritten with the status result: " + (ConvertTo-HordeNightlyText ("" + $_.Exception.Message))) }
     }
     # The state is ALWAYS saved (review of PR 380, finding 2): tonight's verdicts and tip are test facts whether or not M
     # heard them. What M did not hear is kept apart, pending, and re-listed in every report until a tell succeeds. Each
     # repo's save is its own try: one that throws after the tell must not turn a delivered report into a FAILED night.
-    $told = Send-NightlyReport $mailFile
+    $told = Send-NightlyReport $tellFile $file
     if ($told -ne 0) { Write-NightlyNetLine "the report was not told: tonight's findings stay pending and the next report lists them again" }
     $saved = $true
     for ($i = 0; $i -lt $ctxs.Count; $i++) {
