@@ -19,5 +19,8 @@ function New-HordeRepeatingTaskTrigger {
     param([int]$StartAfterMinutes = 1, [Parameter(Mandatory = $true)][int]$EveryMinutes, [int]$DurationDays = 0)
     $parts = @{ Once = $true; At = (Get-Date).AddMinutes($StartAfterMinutes); RepetitionInterval = (New-TimeSpan -Minutes $EveryMinutes) }
     if ($DurationDays -gt 0) { $parts["RepetitionDuration"] = (New-TimeSpan -Days $DurationDays) }
-    return (New-ScheduledTaskTrigger @parts)
+    $trigger = New-ScheduledTaskTrigger @parts
+    # The cmdlet writes the offset (or Z) of the local time it was given; replace it with the wall-clock text (T-0588).
+    $trigger.StartBoundary = Get-HordeTaskWallClockBoundary -Time $parts["At"]
+    return $trigger
 }
