@@ -1,0 +1,1 @@
+{"id":"2ec0562e2b494994bb2ec6f33358d34b","to":"08e0f8a7-2a46-448c-a911-eb3ae8af0bec","stage":"queued","woken":false,"reason":"not-asked","detail":"on disk; -NoWake was given, so no wake notice was typed and no pane was looked for. The session\u0027s own hook hands the mail over at a turn boundary; stage says whether it has yet"}

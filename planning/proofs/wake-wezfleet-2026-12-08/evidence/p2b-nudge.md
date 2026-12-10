@@ -1,0 +1,1 @@
+NUDGE ANSWER: {"state":"known","value":{"id":"08e0f8a7-2a46-448c-a911-eb3ae8af0bec","outcome":"busy","reason":"box-not-empty: the input box holds unsent text; nothing typed","at":"2026-12-08T15:34:46.3252369Z","elapsedMs":4316},"reason":"","observedAt":"2026-12-08T15:34:46.3252369Z"}

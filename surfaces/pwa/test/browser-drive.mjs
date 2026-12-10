@@ -792,10 +792,46 @@ const commands = {
     return { inherited, ...(await commands.chatPlace()) };
   },
   // The window put dist pixels above the bottom of the page (or at its top), as a finger leaves it.
+  // T-0576: the live refresh redraws the chat whenever its long-poll returns, and a redraw with the window within
+  // 48 px of the bottom puts it AT the bottom (chat-scroll.js STICK_PX). Reading after a fixed 400 ms sleep read
+  // dist 0 twice in the nightly net (ps51, 12-03 and 12-05). So: count the redraws (a MutationObserver on the log),
+  // wait until the page is quiet - scroll position and document height unchanged for 5 polls of 100 ms - scroll,
+  // wait for quiet again, read, and only if a counted redraw landed after the scroll scroll again (3 tries). A
+  // position that is wrong with no redraw in between is NOT retried: the caller's check sees it. Nothing quiet in
+  // 15 s, or a redraw on every try, throws and says which.
+  // disturb: a redraw made to land 150 ms after the scroll, as a long-poll that ends late does (the suite's control).
   async chatScrollTo(c) {
-    await evaluate(c.to === "top" ? "window.scrollTo(0, 0)" : "window.scrollTo(0, document.documentElement.scrollHeight - window.innerHeight - " + Number(c.dist) + ")");
-    await sleep(400);
-    return await commands.chatPlace();
+    await evaluate("(() => { if (!window.__chatDraws) { window.__chatDraws = { n: 0 }; new MutationObserver(() => { window.__chatDraws.n++; }).observe(document.getElementById('chatLog'), { childList: true }); } })()");
+    const quiet = async (what) => {
+      const end = Date.now() + 15000;
+      let last = "", same = 0;
+      while (same < 5) {
+        if (Date.now() > end) throw new Error("chatScrollTo: the page never went quiet (" + what + "): " + last);
+        const now = await evaluate("window.scrollY + '/' + document.documentElement.scrollHeight + '/' + window.__chatDraws.n");
+        same = now === last ? same + 1 : 0;
+        last = now;
+        await sleep(100);
+      }
+    };
+    const to = c.to === "top" ? "window.scrollTo(0, 0)" : "window.scrollTo(0, document.documentElement.scrollHeight - window.innerHeight - " + Number(c.dist) + ")";
+    // Only a window within 48 px of the bottom (chat-scroll.js STICK_PX) is moved by a redraw BY DESIGN, so only
+    // there is a redraw a reason to scroll again. Further up a redraw must leave the window where it is: one that
+    // moved it is a product fault, and a retry would scroll it away. There the place is returned as read, with
+    // redrawn true, for the caller's check to judge (review of PR 531, S2).
+    const retriable = c.to !== "top" && Number(c.dist) <= 48;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await quiet("before the scroll");
+      // The redraw count is taken in the SAME page call as the scroll, so a redraw cannot land between the two
+      // and be counted as already seen (review of PR 531, S1). disturb: a redraw made to land 150 ms later.
+      const drawn = await evaluate("(() => { const n = window.__chatDraws.n; " + to + "; " + (c.disturb && attempt === 1 ? "setTimeout(() => { window.HordeBridge.request('refresh'); }, 150); " : "") + "return n; })()");
+      await sleep(400);
+      await quiet("after the scroll");
+      const place = await commands.chatPlace();
+      const redrawn = (await evaluate("window.__chatDraws.n")) !== drawn;
+      if (!redrawn) return { ...place, attempts: attempt, redrawn: attempt > 1 };
+      if (!retriable) return { ...place, attempts: attempt, redrawn: true };
+    }
+    throw new Error("chatScrollTo: the chat was redrawn after every scroll, three tries");
   },
   // A refresh of everything (bridge.js refresh: the chat drawn again from its record), while he stays put.
   async chatRefresh() {

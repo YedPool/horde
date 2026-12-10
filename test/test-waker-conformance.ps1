@@ -183,7 +183,8 @@ try {
                     Check ($shown -eq $true) ("[" + $name + "] " + $cap + " is " + $support + ", and the case shows it")
                 }
                 if ($support -cne "yes") {
-                    $lacksOne = $true
+                    # Only a capability the production path requires keeps a waker out of it: state.limit and state.between-turns may stay unverified.
+                    if (@(Get-HordeWakerProductionRequires) -ccontains $cap) { $lacksOne = $true }
                     $r = Resolve-HordeWaker -Name $name -Require @($cap)
                     Check ($r.state -ceq "unknown" -and "$($r.reason)".Contains($cap)) ("[" + $name + "] " + $cap + " is " + $support + ", and a caller that requires it is refused, naming it")
                     if ($support -cne "unverified" -and $cap -ceq "state.between-turns") {
@@ -211,7 +212,7 @@ try {
         }
         if ($lacksOne) {
             $p = Resolve-HordeProductionWaker
-            Check (-not ($p.state -ceq "known" -and $p.value.name -ceq $name)) ("[" + $name + "] lacks a capability, and the production path never picks it")
+            Check (-not ($p.state -ceq "known" -and $p.value.name -ceq $name)) ("[" + $name + "] lacks one of the five the production path requires, and the production path never picks it")
         }
         # Rules for every waker, whatever it declares.
         $state = & $fx.New

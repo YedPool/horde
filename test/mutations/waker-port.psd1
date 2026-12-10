@@ -254,6 +254,12 @@
         @{ Name = "reason-of-two-lines-accepted"
            Find = 'if ($why -cmatch "[`r`n]") { return'
            Replace = 'if ($false) { return' }
+        @{ Name = "production-requires-names-every-capability"
+           Find = 'return @($script:HordeProductionWakerRequires)'
+           Replace = 'return @($script:HordeWakerCapabilityNames)' }
+        @{ Name = "production-requires-names-none"
+           Find = 'return @($script:HordeProductionWakerRequires)'
+           Replace = 'return @()' }
         @{ Name = "roles-not-in-serving-order"
            Find = '$script:HordeWakerRoles = @(@((Get-HordeRoleTable).native) + "unknown")'
            Replace = '$script:HordeWakerRoles = @(@("unknown") + @((Get-HordeRoleTable).native))' }
