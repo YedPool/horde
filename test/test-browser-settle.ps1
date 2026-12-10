@@ -42,8 +42,18 @@ try {
     $script:fakeIds = @(777001)
     $script:fakeUntil = 2.0
     $script:fakeClock = $null
+    $script:origLister = ${function:Get-HordeTestBrowserProcesses}
+    $script:fakeFail = "none"
     function Get-HordeTestBrowserProcesses {
-        param([string]$ProfileDir)
+        param([string]$ProfileDir, [int]$TimeoutSec = 0)
+        # A failed listing is what the real instrument reports as $script:HordeTestBrowserListError (T-0584
+        # follow-up): an empty list AND a message, or a throw.
+        if ($script:fakeFail -ceq "throw") { throw "stand-in listing blew up" }
+        if ($script:fakeFail -ceq "error" -or ($script:fakeFail -ceq "early" -and $null -ne $script:fakeClock -and $script:fakeClock.Elapsed.TotalSeconds -lt 1.0)) {
+            $script:HordeTestBrowserListError = "stand-in listing failed"
+            return @()
+        }
+        $script:HordeTestBrowserListError = ""
         if ($null -eq $script:fakeClock) { return @() }
         if ($script:fakeUntil -gt 0 -and $script:fakeClock.Elapsed.TotalSeconds -ge $script:fakeUntil) { return @() }
         return @($script:fakeIds)
@@ -73,12 +83,52 @@ try {
     Check ($e2.profileGone) "its profile is still removed"
     $e2b = Stop-HordeTestBrowser -Browser $b2
     Check ($e2b.profileGone) "stopping it again is safe"
+
+    Write-Host ""
+    Write-Host "--- a listing that FAILS is not an empty listing (A) ---" -ForegroundColor Cyan
+    $script:fakeUntil = 0
+    $script:fakeIds = @()
+    foreach ($mode in @("error", "throw")) {
+        $script:fakeFail = $mode
+        $script:HordeTestBrowserSettleSeconds = 2
+        $bf = New-FakeBrowser
+        $script:fakeClock = [System.Diagnostics.Stopwatch]::StartNew()
+        $wall = [System.Diagnostics.Stopwatch]::StartNew()
+        $ef = Stop-HordeTestBrowser -Browser $bf
+        Check ($ef.left -ge 1) ("a listing that " + $mode + "s is counted as not clean (left " + $ef.left + ")")
+        Check (("" + $ef.said) -match 'listing') ("and the stop says the listing failed (said: " + $ef.said + ")")
+        Check ($wall.Elapsed.TotalSeconds -ge 1.8 -and $wall.Elapsed.TotalSeconds -lt 9) ("it kept trying until the deadline, and no longer (" + [math]::Round($wall.Elapsed.TotalSeconds, 1) + " s)")
+        Check ($ef.profileGone) "and the profile is removed"
+    }
+    $script:fakeFail = "early"
+    $script:HordeTestBrowserSettleSeconds = 5
+    $be = New-FakeBrowser
+    $script:fakeClock = [System.Diagnostics.Stopwatch]::StartNew()
+    $ee = Stop-HordeTestBrowser -Browser $be
+    Check ($ee.left -eq 0 -and $ee.profileGone -and ("" + $ee.said) -ceq "ended, profile removed") ("a listing that fails at first and then reads empty ends clean (left " + $ee.left + ", said: " + $ee.said + ")")
+
+    Write-Host ""
+    Write-Host "--- a setting that is not a number does not stop the stop (B) ---" -ForegroundColor Cyan
+    $script:fakeFail = "none"
+    $script:fakeIds = @()
+    $script:HordeTestBrowserSettleSeconds = "abc"
+    $bb = New-FakeBrowser
+    $script:fakeClock = [System.Diagnostics.Stopwatch]::StartNew()
+    $eb = $null; $threw = ""
+    try { $eb = Stop-HordeTestBrowser -Browser $bb } catch { $threw = "" + $_.Exception.Message }
+    Check ($threw -eq "" -and $null -ne $eb) ("the stop does not throw on a non-numeric setting (" + $threw + ")")
+    Check ($null -ne $eb -and $eb.profileGone -and -not (Test-Path -LiteralPath $bb.profile)) "its profile is removed"
+    Check ($null -ne $eb -and ("" + $eb.said) -match 'not a number' -and ("" + $eb.said) -match '10') ("it falls back to 10 s and says so (said: " + $(if ($null -ne $eb) { $eb.said } else { "" }) + ")")
 } finally {
+    # The stand-in and the override are this test's own: put the library's function back and drop the variables.
+    if ($null -ne $script:origLister) { ${function:Get-HordeTestBrowserProcesses} = $script:origLister }
+    Remove-Variable -Name HordeTestBrowserSettleSeconds, HordeTestBrowserListError -Scope Script -ErrorAction SilentlyContinue
     for ($i = 0; $i -lt 20 -and (Test-Path -LiteralPath $work); $i++) {
         if ((Split-Path -Leaf $work) -match '\Ahorde-bsettle-[0-9a-f]{12}\z') { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
         if (Test-Path -LiteralPath $work) { Start-Sleep -Milliseconds 250 }
     }
 }
 Check (-not (Test-Path -LiteralPath $work)) "the test's own folder is gone"
+Check (("" + ${function:Get-HordeTestBrowserProcesses}) -ceq ("" + $script:origLister) -and $null -eq (Get-Variable -Name HordeTestBrowserSettleSeconds -Scope Script -ErrorAction SilentlyContinue)) "the library's own function is back, and the override variable is gone (D)"
 
 Complete-HordeSuite -Success "Stop-HordeTestBrowser waits until the outside instrument lists no process of the browser, within a deadline, and names any id still there"
