@@ -41,6 +41,8 @@ $task = New-HordeTaskSchedulerTask -Job $job -UserId "someone"
 $tr = @($task.Triggers)
 Check ($tr.Count -ge 1 -and ("" + $tr[0].StartBoundary) -match $wall) ("the job's repetition StartBoundary '" + $tr[0].StartBoundary + "' is wall-clock, no offset, no Z")
 Check ($tr.Count -ge 1 -and ("" + $tr[0].Repetition.Interval) -ceq "PT30M") "and keeps its 30-minute repetition"
+$ahead = ([datetime]::ParseExact(("" + $tr[0].StartBoundary), "yyyy-MM-dd'T'HH:mm:ss", [System.Globalization.CultureInfo]::InvariantCulture) - (Get-Date)).TotalMinutes
+Check ($ahead -gt 28 -and $ahead -lt 31) ("and still starts one interval from now, in local wall-clock time (" + [math]::Round($ahead, 1) + " min ahead)")
 
 Write-Host ""
 Write-Host "--- the sites really use the shared builder (a hand-built trigger would bring the offset back) ---" -ForegroundColor Cyan
