@@ -1230,6 +1230,11 @@ exit $code
     $mbFull = Join-Path $mb.wr ("reports\" + $qNight.ToString("yyyy-MM-dd") + ".txt")
     Check ($mb.code -eq 0 -and $mbM.Success -and $mbM.Groups[1].Value -ceq $mbFull) ("T-0577: a mail copy that cannot be written is logged and the FULL report is told, the night stays exit 0 (" + $mb.code + ", " + $mbM.Groups[1].Value + ")")
     Check ($mb.log -like "*the mail copy could not be written*") "T-0577: and the log says the mail copy could not be written"
+    # The same with no status post (no token), so the report is written once, at the first site only: the file must be whole there too.
+    if (Test-Path -LiteralPath $mailRec) { Remove-Item -LiteralPath $mailRec -Force }
+    $mn = Invoke-StatusNight -Name "Mn" -TellStub $mailStub -MailLimit 100
+    $mnRt = $(if (Test-Path -LiteralPath $mailRec) { [System.IO.File]::ReadAllText($mailRec) } else { "" })
+    Check ($mn.code -eq 0 -and $mn.report.Length -gt 400 -and $mn.report -notlike "*...cut*" -and $mnRt -like "*.mail.txt*") ("T-0577: a night with no status post writes the whole report file at the first site, the tell gets the mail copy (" + $mn.report.Length + " characters)")
     $s1 = Invoke-StatusNight -Name "Sg" -Token $stPlant
     Check ($s1.code -eq 0) ("T-0562: a clean night with a token ends exit 0 (" + $s1.code + ")")
     Check ($s1.sent.Count -eq 1 -and $s1.sent[0] -like ("https://api.github.com/repos/Fix/Sg/statuses/" + $s1.tip + " *")) ("T-0562: one status is posted, on the repo's tip (" + ($s1.sent -join " | ") + ")")
