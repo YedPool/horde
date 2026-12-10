@@ -239,7 +239,7 @@
            Find = 'not run .*: (\d+)$'') { if ([int]$Matches[1] -gt 0) { $protected[$cur] = $true } }'
            Replace = 'not run .*: (\d+)$'') { if ([int]$Matches[1] -gt 999) { $protected[$cur] = $true } }' }
         @{ Name = "mail-body-incomplete-section-not-protected"
-           Find = 'if ($l -like "  INCOMPLETE:*") { $protected[$cur] = $true }'
-           Replace = 'if ($l -like "  INCOMPLETE-NOT:*") { $protected[$cur] = $true }' }
+           Find = 'if ($l -like "INCOMPLETE:*") { $protected[$cur] = $true }'
+           Replace = 'if ($l -like "INCOMPLETE-NOT:*") { $protected[$cur] = $true }' }
     )
 }

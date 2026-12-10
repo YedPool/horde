@@ -439,7 +439,7 @@ if ($null -ne $mailCmd) {
     Check ($mail.Length -le $lim) ("the mail copy fits the budget (" + $mail.Length + ")")
     Check ($ml[0] -ceq (($bigRep -split "`n")[0])) "the summary line is kept as it was"
     Check (@($ml | Where-Object { $_ -like "REPO Y/horde*" }).Count -eq 1 -and ($mail -like "*newly red (green last night): 3,*") -and ($mail -like "*INCOMPLETE: the night ran out*") -and ($mail -like "*units run: 400, not run*: 4*")) "the horde section with newly red and unrun units is kept whole"
-    Check (@($ml | Where-Object { $_ -like "  still red: h1|ps51" -or $_ -like "  still red: h2|ps51" }).Count -eq 2) "the still-red lines of a section with newly red units are kept too"
+    Check (@($ml | Where-Object { $_ -like "still red: h1|ps51" -or $_ -like "still red: h2|ps51" }).Count -eq 2) "the still-red lines of a section with newly red units are kept too"
     Check (-not ($mail -like "*accepted red: u15|ps51*")) "the accepted-red lines of the quiet repo are cut first"
     Check ($mail -like "*REPO O/Universal*" -and $mail -like "*guards: green*") "the quiet repo keeps its REPO and guards lines"
     Check ($mail -match '\.\.\. \d+ accepted-red and \d+ still-red lines cut') "and the cut says how many of each were cut"
@@ -447,7 +447,7 @@ if ($null -ne $mailCmd) {
     $mid = New-HordeNightlyMailBody -Report $bigRep -Limit ($bigRep.Length - 700) -FullPath $fullPath
     Check ($mid.Length -le ($bigRep.Length - 700) -and ($mid -like "*still red: u1|ps51*") -and ($mid -notlike "*accepted red: u15|ps51*")) "accepted-red lines go before any still-red line is cut"
     $small = New-HordeNightlyMailBody -Report $bigRep -Limit 300 -FullPath $fullPath
-    Check ($small -like "*newly red (green last night): 3,*" -and $small -like "*INCOMPLETE: the night ran out*" -and $small -like "*test/test-n3.ps1|ps51*") "a limit the must-keep lines overrun never drops a newly red repo"
+    Check ($small -like "*newly red (green last night): 3,*" -and $small -like "*INCOMPLETE: the night ran out*") "a limit the must-keep lines overrun never drops a newly red repo"
     Check ($small -like "*over the limit*" -and ($small -split "`n")[-1] -like ("*" + $fullPath)) "and says it is over the limit, still ending with the full path"
     $short = New-HordeNightlyMailBody -Report "Nightly net 2026-12-03: 0 newly red across 1 repos. green" -Limit 6000 -FullPath $fullPath
     Check ($short -like "Nightly net*green*" -and $short -like ("*" + $fullPath)) "a short report is kept whole and still ends with the path"

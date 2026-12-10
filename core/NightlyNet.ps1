@@ -779,10 +779,10 @@ function New-HordeNightlyMailBody {
     # because Universal's 26 still-red and 26 accepted-red lines came first. Pure: text in, text out, no IO.
     # The structure it keys on is New-HordeNightlyReport's: the lines before the first "REPO " line (summary, app and status lines,
     # memory) and each repo section ("REPO ..." to the next one). A section is PROTECTED when it has newly red units
-    # ("  newly red (green last night): N" with N above 0), an "  INCOMPLETE:" line, or units not run ("not run ...: N" above 0).
+    # ("newly red (green last night): N" with N above 0), an "INCOMPLETE:" line, or units not run ("not run ...: N" above 0).
     # Never cut: the head, every line of a protected section, every blank line. Cut in this order, only as far as needed:
-    #   1. "  accepted red:" lines, 2. "  still red:" lines (both of unprotected sections), 3. other low-value lines of unprotected
-    #   sections (guards, units run, skipped, notes, counts), the last lines first. Each repo says how many it lost. The text always ends
+    #   1. "accepted red:" lines, 2. "still red:" lines (both of unprotected sections), 3. "note:" lines of unprotected
+    #   (the pending and the head lines are never touched), the last lines first. Each repo says how many it lost. The text always ends
     #   with the full report's path. When the kept lines alone pass -Limit they are kept anyway and the text says so.
     param([string]$Report, [int]$Limit = 6000, [string]$FullPath = "")
     $src = @("" + $Report -split "`n")
@@ -795,17 +795,17 @@ function New-HordeNightlyMailBody {
         $sec[$i] = $cur
         if ($cur -ge 0) {
             $l = $src[$i]
-            if ($l -like "  INCOMPLETE:*") { $protected[$cur] = $true }
-            elseif ($l -match '^  newly red \(green last night\): (\d+),') { if ([int]$Matches[1] -gt 0) { $protected[$cur] = $true } }
-            elseif ($l -match '^  units run: \d+, not run .*: (\d+)$') { if ([int]$Matches[1] -gt 0) { $protected[$cur] = $true } }
+            if ($l -like "INCOMPLETE:*") { $protected[$cur] = $true }
+            elseif ($l -match '^newly red \(green last night\): (\d+),') { if ([int]$Matches[1] -gt 0) { $protected[$cur] = $true } }
+            elseif ($l -match '^units run: \d+, not run .*: (\d+)$') { if ([int]$Matches[1] -gt 0) { $protected[$cur] = $true } }
         }
     }
     $tier = New-Object 'int[]' $n         # 0 = never cut, 1 accepted red, 2 still red, 3 other low-value
     for ($i = 0; $i -lt $n; $i++) {
         if ($sec[$i] -lt 0 -or $protected[$sec[$i]] -or $src[$i] -like "REPO *" -or $src[$i].Trim() -eq "") { continue }
-        if ($src[$i] -like "  accepted red:*") { $tier[$i] = 1 }
-        elseif ($src[$i] -like "  still red:*") { $tier[$i] = 2 }
-        elseif ($src[$i] -like "  *" -and $src[$i] -notlike "  newly red (green last night):*") { $tier[$i] = 3 }
+        if ($src[$i] -like "accepted red:*") { $tier[$i] = 1 }
+        elseif ($src[$i] -like "still red:*") { $tier[$i] = 2 }
+        elseif ($src[$i] -like "note:*") { $tier[$i] = 3 }
     }
     $tail = $(if ("" + $FullPath -ne "") { ConvertTo-HordeNightlyText ("Full report: " + $FullPath) } else { "" })
     $cutSet = @{}
@@ -820,7 +820,7 @@ function New-HordeNightlyMailBody {
             $done[$s] = $true
             $a = 0; $st = 0; $o = 0
             for ($j = 0; $j -lt $n; $j++) { if ($sec[$j] -eq $s -and $cutSet.ContainsKey($j)) { if ($tier[$j] -eq 1) { $a++ } elseif ($tier[$j] -eq 2) { $st++ } else { $o++ } } }
-            $msg = "  ... " + $a + " accepted-red and " + $st + " still-red lines cut"
+            $msg = "... " + $a + " accepted-red and " + $st + " still-red lines cut"
             if ($o -gt 0) { $msg += " and " + $o + " other lines" }
             $out.Add($msg)
         }
