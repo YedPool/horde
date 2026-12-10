@@ -415,6 +415,58 @@ $s6b = Update-HordeNightlyState -State $sp -Verdicts @{ "pytest-all" = "green"; 
 Check (-not $s6b.units.ContainsKey("pytest-node|a") -and $s6b.units["pytest-node|b"] -ceq "red") "pytest: a node that is no longer red is gone from the red list"
 
 Write-Host ""
+Write-Host "--- T-0577: the report file is never cut, the mail copy is cut by priority ---" -ForegroundColor Cyan
+# The night of 2026-12-03: Universal's 26 still-red and 26 accepted-red lines came first, the 6000-character cut fell inside the
+# report FILE and took the whole YedPool/horde section (3 newly red, incomplete) with it. Rows built like that night's.
+$accMap = @{}
+foreach ($i in 1..26) { $accMap["u" + $i + "|ps51"] = [pscustomobject]@{ by = "seed"; at = "2026-12-01"; task = "T-01" + $i; reason = "x" } }
+$uRow = [pscustomobject]@{ repo = "O/Universal"; tip = "ffffffff"; lastTip = "eeeeeeee"; merges = @(); guards = [pscustomobject]@{ state = "green"; text = "" }; suiteCount = 300; unrunCount = 0
+    compare = [pscustomobject]@{ newlyRed = @(); stillRed = @(1..26 | ForEach-Object { "u" + $_ + "|ps51" }); newRed = @(); fixed = @(); unrun = @() }
+    culprits = @(); notes = @(); incomplete = ""; acceptedReds = $accMap }
+$hRow = [pscustomobject]@{ repo = "Y/horde"; tip = "abcdef01"; lastTip = "01234567"; merges = @(); guards = [pscustomobject]@{ state = "green"; text = "" }; suiteCount = 400; unrunCount = 4
+    compare = [pscustomobject]@{ newlyRed = @("test/test-n1.ps1|ps51", "test/test-n2.ps1|ps51", "test/test-n3.ps1|ps51"); stillRed = @("h1|ps51", "h2|ps51"); newRed = @(); fixed = @(); unrun = @() }
+    culprits = @(); notes = @(); incomplete = "the night ran out" }
+$bigRep = New-HordeNightlyReport -Date "2026-12-03" -Repos @($uRow, $hRow)
+# The real budget is 6000; this fixture is smaller than the real night's, so the same logic is driven with a budget it overruns.
+$lim = 1200
+Check ($bigRep.Length -gt ($lim + 600)) ("CONTROL: the report is well over the test budget (" + $bigRep.Length + " against " + $lim + ")")
+$fullPath = "C:\reports\2026-12-03.txt"
+$mailCmd = Get-Command New-HordeNightlyMailBody -ErrorAction SilentlyContinue
+Check ($null -ne $mailCmd) "a pure core function builds the mail copy (New-HordeNightlyMailBody)"
+if ($null -ne $mailCmd) {
+    $mail = New-HordeNightlyMailBody -Report $bigRep -Limit $lim -FullPath $fullPath
+    $ml = @($mail -split "`n")
+    Check ($mail.Length -le $lim) ("the mail copy fits the budget (" + $mail.Length + ")")
+    Check ($ml[0] -ceq (($bigRep -split "`n")[0])) "the summary line is kept as it was"
+    Check (@($ml | Where-Object { $_ -like "REPO Y/horde*" }).Count -eq 1 -and ($mail -like "*newly red (green last night): 3,*") -and ($mail -like "*INCOMPLETE: the night ran out*") -and ($mail -like "*units run: 400, not run*: 4*")) "the horde section with newly red and unrun units is kept whole"
+    Check (@($ml | Where-Object { $_ -like "still red: h1|ps51" -or $_ -like "still red: h2|ps51" }).Count -eq 2) "the still-red lines of a section with newly red units are kept too"
+    Check (-not ($mail -like "*accepted red: u15|ps51*")) "the accepted-red lines of the quiet repo are cut first"
+    Check ($mail -like "*REPO O/Universal*" -and $mail -like "*guards: green*") "the quiet repo keeps its REPO and guards lines"
+    Check ($mail -match '\.\.\. \d+ accepted-red and \d+ still-red lines cut') "and the cut says how many of each were cut"
+    Check ($ml[$ml.Count - 1] -like ("*" + $fullPath)) "the mail copy ends with the full report's path"
+    $mid = New-HordeNightlyMailBody -Report $bigRep -Limit ($bigRep.Length - 700) -FullPath $fullPath
+    Check ($mid.Length -le ($bigRep.Length - 700) -and ($mid -like "*still red: u1|ps51*") -and ($mid -notlike "*accepted red: u15|ps51*")) "accepted-red lines go before any still-red line is cut"
+    $small = New-HordeNightlyMailBody -Report $bigRep -Limit 300 -FullPath $fullPath
+    Check ($small -like "*newly red (green last night): 3,*" -and $small -like "*INCOMPLETE: the night ran out*") "a limit the must-keep lines overrun never drops a newly red repo"
+    Check ($small -like "*over the limit*" -and ($small -split "`n")[-1] -like ("*" + $fullPath)) "and says it is over the limit, still ending with the full path"
+    # One trait at a time: a section protected by ONLY newly red units, ONLY its INCOMPLETE line, or ONLY its unrun units keeps its still-red lines.
+    foreach ($trait in "newly red (green last night): 2,", "INCOMPLETE: the night ran out", "units run: 5, not run (slot, memory or night ran out): 2") {
+        $inc = $(if ($trait -like "INCOMPLETE*") { $trait } else { "" })
+        $run = $(if ($trait -like "units run*") { $trait } else { "units run: 5, not run (slot, memory or night ran out): 0" })
+        $nr = $(if ($trait -like "newly red*") { 2 } else { 0 })
+        $one = @("Nightly net 2026-12-03: 0 newly red across 2 repos.", "", "REPO A/one: tip aa, last night bb, 0 merges in between.")
+        if ($inc -ne "") { $one += $inc }
+        $one += @("guards: green", $run, ("newly red (green last night): " + $nr + ", still red: 2, red with no verdict last night: 0, fixed: 0"), "still red: a1|ps51", "still red: a2|ps51", "", "REPO B/two: tip cc, last night dd, 0 merges in between.", "guards: green", "units run: 5, not run (slot, memory or night ran out): 0", "newly red (green last night): 0, still red: 2, red with no verdict last night: 0, fixed: 0", "still red: b1|ps51", "still red: b2|ps51")
+        $oneMail = New-HordeNightlyMailBody -Report ($one -join "`n") -Limit 100 -FullPath $fullPath
+        Check ($oneMail -like "*still red: a1|ps51*" -and $oneMail -like "*still red: a2|ps51*" -and $oneMail -notlike "*still red: b1|ps51*") ("a section protected only by '" + $trait.Substring(0, 12) + "' keeps its still-red lines, the quiet one loses its own")
+    }
+    $short = New-HordeNightlyMailBody -Report "Nightly net 2026-12-03: 0 newly red across 1 repos. green" -Limit 6000 -FullPath $fullPath
+    Check ($short -like "Nightly net*green*" -and $short -like ("*" + $fullPath)) "a short report is kept whole and still ends with the path"
+}
+$mp = Get-Command Get-HordeNightlyMailPath -ErrorAction SilentlyContinue
+Check ($null -ne $mp -and ((Get-HordeNightlyMailPath -ReportPath "C:\r\2026-12-03.txt") -ceq "C:\r\2026-12-03.mail.txt")) "the mail copy sits beside the report file as <date>.mail.txt"
+
+Write-Host ""
 Write-Host "--- the memory night of 2026-10-23: fail fast, fewest units first, count what ran, name who holds memory ---" -ForegroundColor Cyan
 $gu = "heavy-slot: waiting for the slot`r`nheavy-slot: gave up after 900 s waiting for 4.5 GB of free memory (now 1.1)`; nothing was run`r`nheavy-slot: memory held by alpha, 41 processes, 9.80 GB`r`nheavy-slot: memory held by beta, 12 processes, 7.04 GB`r`nheavy-slot: released exit=125`r`n"
 $gc = "heavy-slot: gave up after 120 s waiting for 2 GB of commit headroom (now 1.5)`; nothing was run`r`nheavy-slot: released exit=125"
@@ -1098,7 +1150,7 @@ exit $code
     # T-0562: THE NIGHT POSTS A postmerge-net COMMIT STATUS ON EACH TESTED SHA, through the real tool, with a stand-in sender
     # (a script that records what it was asked, so no night here ever reaches GitHub). The release gate reads these statuses.
     $stPlant = "PLANTED-STATUS-TOKEN-7f3a9c"
-    function Invoke-StatusNight { param([string]$Name, [string]$Exit = "0", [string]$Token = "", [switch]$Throwing, [switch]$NoSenderArg, [switch]$NoDir, [string[]]$More = @(), [string]$At = "", [string]$Mutex = "", [switch]$BlockReport, [switch]$BlockState, [switch]$DropAccepted)
+    function Invoke-StatusNight { param([string]$Name, [string]$Exit = "0", [string]$Token = "", [switch]$Throwing, [switch]$NoSenderArg, [switch]$NoDir, [string[]]$More = @(), [string]$At = "", [string]$Mutex = "", [switch]$BlockReport, [switch]$BlockState, [switch]$DropAccepted, [string]$TellStub = "", [int]$MailLimit = 0, [switch]$BlockMail)
         $dir = Join-Path $bc ("st-" + $Name); [void][System.IO.Directory]::CreateDirectory($dir)
         $org = Join-Path $dir "origin"; [void][System.IO.Directory]::CreateDirectory($org)
         [void](Git $org @("init", "-q", "-b", "main")); [System.IO.File]::WriteAllText((Join-Path $org "a.txt"), "base"); [void](Git $org @("add", "-A")); [void](Git $org @("commit", "-q", "-m", "base"))
@@ -1139,14 +1191,50 @@ exit $code
         if (-not $NoDir) { $extra += @("-StatusTokenDir", $tdir) }
         if (-not $NoSenderArg) { $extra += @("-StatusSender", $sender2) }
         $mx = $(if ($Mutex -ne "") { $Mutex } else { "Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N") })
-        $out = @(& $exe @($common + @("-AtTime", $when, "-MutexName", $mx) + $extra + $More))
+        # T-0577: -TellStub makes the second night tell for real (the stub records the file it is given); -BlockMail makes the mail copy unwritable.
+        $tellArgs = @(); $common2 = $common
+        if ($TellStub -ne "") { $common2 = @($common | Where-Object { $_ -cne "-NoTell" }); $tellArgs += @("-TellProgram", $TellStub, "-TellRetrySeconds", "0") }
+        if ($MailLimit -gt 0) { $tellArgs += @("-MailLimit", [string]$MailLimit) }
+        if ($BlockMail) {
+            $bmPath = Join-Path $wr ("reports\" + $qNight.ToString("yyyy-MM-dd") + ".mail.txt")
+            if (Test-Path -LiteralPath $bmPath -PathType Leaf) { Remove-Item -LiteralPath $bmPath -Force }
+            [void][System.IO.Directory]::CreateDirectory($bmPath)
+        }
+        $out = @(& $exe @($common2 + @("-AtTime", $when, "-MutexName", $mx) + $extra + $More + $tellArgs))
         $code = $LASTEXITCODE
         $sent = Join-Path $dir "sent.txt"
         $rf = Join-Path $wr ("reports\" + $qNight.ToString("yyyy-MM-dd") + ".txt")
         $exFile = Join-Path $dir "exists.txt"
         $okFile = Join-Path $dir "stateok.txt"
-        return [pscustomobject]@{ stateok = @($(if (Test-Path -LiteralPath $okFile) { Get-Content -LiteralPath $okFile } else { @() })); seeded = (Test-Path -LiteralPath ($stateFile + ".seeded")); state = $(if (Test-Path -LiteralPath $stateFile) { [System.IO.File]::ReadAllText($stateFile) } else { "" }); existed = @($(if (Test-Path -LiteralPath $exFile) { Get-Content -LiteralPath $exFile } else { @() })); code = $code; out = ($out -join "`n"); sent = @($(if (Test-Path -LiteralPath $sent) { Get-Content -LiteralPath $sent } else { @() })); log = (& { $lg = [System.IO.File]::ReadAllText((Join-Path $wr "nightly.log")); $lg.Substring([Math]::Max(0, $lg.LastIndexOf("window "))) }); report = $(if (Test-Path -LiteralPath $rf -PathType Leaf) { [System.IO.File]::ReadAllText($rf) } else { "" }); tip = ("" + @(Git $org @("rev-parse", "HEAD"))[0]).Trim() }
+        return [pscustomobject]@{ stateok = @($(if (Test-Path -LiteralPath $okFile) { Get-Content -LiteralPath $okFile } else { @() })); seeded = (Test-Path -LiteralPath ($stateFile + ".seeded")); state = $(if (Test-Path -LiteralPath $stateFile) { [System.IO.File]::ReadAllText($stateFile) } else { "" }); existed = @($(if (Test-Path -LiteralPath $exFile) { Get-Content -LiteralPath $exFile } else { @() })); code = $code; out = ($out -join "`n"); sent = @($(if (Test-Path -LiteralPath $sent) { Get-Content -LiteralPath $sent } else { @() })); log = (& { $lg = [System.IO.File]::ReadAllText((Join-Path $wr "nightly.log")); $lg.Substring([Math]::Max(0, $lg.LastIndexOf("window "))) }); report = $(if (Test-Path -LiteralPath $rf -PathType Leaf) { [System.IO.File]::ReadAllText($rf) } else { "" }); tip = ("" + @(Git $org @("rev-parse", "HEAD"))[0]).Trim(); wr = $wr }
     }
+    # T-0577: behaviour of the tool end to end. A tell stub records the file it was given; -MailLimit 100 makes the mail copy cut hard.
+    $mailStub = Join-Path $bc "tell-mail.cmd"; $mailRec = Join-Path $bc "rec-mail.txt"
+    [System.IO.File]::WriteAllText($mailStub, "@echo off`r`necho %*>>`"%~dp0rec-mail.txt`"`r`nexit /b 0`r`n")
+    if (Test-Path -LiteralPath $mailRec) { Remove-Item -LiteralPath $mailRec -Force }
+    $mt = Invoke-StatusNight -Name "Mt" -Token $stPlant -TellStub $mailStub -MailLimit 100
+    $mtRt = $(if (Test-Path -LiteralPath $mailRec) { [System.IO.File]::ReadAllText($mailRec) } else { "" })
+    $mtM = [regex]::Match($mtRt, '-MessageFile "?([^"
+]+?)"?\s*$', "Multiline")
+    $mtFull = Join-Path $mt.wr ("reports\" + $qNight.ToString("yyyy-MM-dd") + ".txt")
+    $mtMail = $(if ($mtM.Success -and (Test-Path -LiteralPath $mtM.Groups[1].Value)) { [System.IO.File]::ReadAllText($mtM.Groups[1].Value) } else { "" })
+    Check ($mt.code -eq 0 -and $mtM.Success -and $mtM.Groups[1].Value -ceq ($mtFull.Substring(0, $mtFull.Length - 4) + ".mail.txt")) ("T-0577: the tell is given the mail copy beside the report, not the report file (" + $mtM.Groups[1].Value + ")")
+    Check ($mt.report.Length -gt 400 -and $mt.report -notlike "*...cut*" -and $mt.report -like "*REPO Fix/Mt*") ("T-0577: the report file is whole though the mail limit is 100 (" + $mt.report.Length + " characters, no cut marker)")
+    Check ($mtMail.TrimEnd() -like ("*Full report: " + $mtFull) -and $mt.report.TrimEnd() -notlike ("*Full report: *")) "T-0577: the mail copy ends with the full report's path, the report file does not"
+    Check ($mt.report -like "*success posted*" -and $mtMail -like "*success posted*" -and $mtMail -notlike "*posting next*") "T-0577: the report rewritten with the status result is rewritten in the mail copy too (second write site)"
+    if (Test-Path -LiteralPath $mailRec) { Remove-Item -LiteralPath $mailRec -Force }
+    $mb = Invoke-StatusNight -Name "Mb" -Token $stPlant -TellStub $mailStub -BlockMail
+    $mbRt = $(if (Test-Path -LiteralPath $mailRec) { [System.IO.File]::ReadAllText($mailRec) } else { "" })
+    $mbM = [regex]::Match($mbRt, '-MessageFile "?([^"
+]+?)"?\s*$', "Multiline")
+    $mbFull = Join-Path $mb.wr ("reports\" + $qNight.ToString("yyyy-MM-dd") + ".txt")
+    Check ($mb.code -eq 0 -and $mbM.Success -and $mbM.Groups[1].Value -ceq $mbFull) ("T-0577: a mail copy that cannot be written is logged and the FULL report is told, the night stays exit 0 (" + $mb.code + ", " + $mbM.Groups[1].Value + ")")
+    Check ($mb.log -like "*the mail copy could not be written*") "T-0577: and the log says the mail copy could not be written"
+    # The same with no status post (no token), so the report is written once, at the first site only: the file must be whole there too.
+    if (Test-Path -LiteralPath $mailRec) { Remove-Item -LiteralPath $mailRec -Force }
+    $mn = Invoke-StatusNight -Name "Mn" -TellStub $mailStub -MailLimit 100
+    $mnRt = $(if (Test-Path -LiteralPath $mailRec) { [System.IO.File]::ReadAllText($mailRec) } else { "" })
+    Check ($mn.code -eq 0 -and $mn.report.Length -gt 400 -and $mn.report -notlike "*...cut*" -and $mnRt -like "*.mail.txt*") ("T-0577: a night with no status post writes the whole report file at the first site, the tell gets the mail copy (" + $mn.report.Length + " characters)")
     $s1 = Invoke-StatusNight -Name "Sg" -Token $stPlant
     Check ($s1.code -eq 0) ("T-0562: a clean night with a token ends exit 0 (" + $s1.code + ")")
     Check ($s1.sent.Count -eq 1 -and $s1.sent[0] -like ("https://api.github.com/repos/Fix/Sg/statuses/" + $s1.tip + " *")) ("T-0562: one status is posted, on the repo's tip (" + ($s1.sent -join " | ") + ")")

@@ -541,10 +541,11 @@ function Invoke-HordeNightlyTell {
     # (left loose it would join the return value, T-0331 N1), and each line of it goes to -Say, so the log keeps the
     # program's reason and mail id (review of PR 380, finding 7). -Say is a scriptblock taking one line.
     # Each try is time-boxed (-TimeoutSeconds, Invoke-HordeNightlyProcess): a tell that hangs is a failed try.
-    param([string]$Program, [string]$Target, [string]$File, [scriptblock]$Say = { param($l) }, [switch]$NoTell, [int]$Tries = 3, [int]$RetrySeconds = 120, [int]$TimeoutSeconds = 300)
+    param([string]$Program, [string]$Target, [string]$File, [string]$ReportPath = "", [scriptblock]$Say = { param($l) }, [switch]$NoTell, [int]$Tries = 3, [int]$RetrySeconds = 120, [int]$TimeoutSeconds = 300)
+    if ($ReportPath -eq "") { $ReportPath = $File }
     if ($NoTell) { return 0 }
     $cmd = Get-Command $Program -CommandType Application, ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($null -eq $cmd) { & $Say ("the tell program '" + $Program + "' is not on the PATH, the report is at " + $File); return 3 }
+    if ($null -eq $cmd) { & $Say ("the tell program '" + $Program + "' is not on the PATH, the report is at " + $ReportPath); return 3 }
     for ($try = 1; $try -le [math]::Max(1, $Tries); $try++) {
         $code = $null
         try {
@@ -555,8 +556,8 @@ function Invoke-HordeNightlyTell {
         } catch { & $Say ("the tell to " + $Target + " threw: " + $_.Exception.Message) }
         $what = Get-HordeNightlyTellOutcome $code
         if ($what -ceq "told") { & $Say ("report sent to " + $Target + " (exit " + $code + ")"); return 0 }
-        if ($what -ceq "unconfirmed") { & $Say ("the tell to " + $Target + " is unconfirmed (exit 2), not resent: the report is at " + $File); return 3 }
-        & $Say ("the tell to " + $Target + " failed with exit " + $code + " (try " + $try + " of " + $Tries + "), the report is at " + $File)
+        if ($what -ceq "unconfirmed") { & $Say ("the tell to " + $Target + " is unconfirmed (exit 2), not resent: the report is at " + $ReportPath); return 3 }
+        & $Say ("the tell to " + $Target + " failed with exit " + $code + " (try " + $try + " of " + $Tries + "), the report is at " + $ReportPath)
         if ($try -lt $Tries -and $RetrySeconds -gt 0) { Start-Sleep -Seconds $RetrySeconds }
     }
     return 3
@@ -764,6 +765,80 @@ function New-HordeNightlyReport {
         foreach ($n in @($r.notes)) { $lines += ("  note: " + $n) }
     }
     return ((@($lines | ForEach-Object { ConvertTo-HordeNightlyText $_ })) -join "`n")
+}
+
+function Get-HordeNightlyMailPath {
+    # T-0577: the mail copy of a report sits beside it, <date>.txt -> <date>.mail.txt. The report file itself is never cut.
+    param([string]$ReportPath)
+    if ($ReportPath -match '\.txt$') { return ($ReportPath.Substring(0, $ReportPath.Length - 4) + ".mail.txt") }
+    return ($ReportPath + ".mail.txt")
+}
+
+function New-HordeNightlyMailBody {
+    # T-0577: the report cut to -Limit characters for the tell (a wezfleet mail has a size limit), BY PRIORITY, never by position.
+    # On 2026-12-03 a plain cut at 6000 fell inside the report file and took the whole horde section (3 newly red) with it,
+    # because Universal's 26 still-red and 26 accepted-red lines came first. Pure: text in, text out, no IO.
+    # The structure it keys on is New-HordeNightlyReport's: the lines before the first "REPO " line (summary, app and status lines,
+    # memory) and each repo section ("REPO ..." to the next one). A section is PROTECTED when it has newly red units
+    # ("newly red (green last night): N" with N above 0), an "INCOMPLETE:" line, or units not run ("not run ...: N" above 0).
+    # Never cut: the head, every line of a protected section, every blank line. Cut in this order, only as far as needed:
+    #   1. "accepted red:" lines, 2. "still red:" lines (both of unprotected sections), 3. "note:" lines of unprotected
+    #   (the pending and the head lines are never touched), the last lines first. Each repo says how many it lost. The text always ends
+    #   with the full report's path. When the kept lines alone pass -Limit they are kept anyway and the text says so.
+    param([string]$Report, [int]$Limit = 6000, [string]$FullPath = "")
+    $src = @("" + $Report -split "`n")
+    $n = $src.Count
+    $sec = New-Object 'int[]' $n          # section index per line, -1 = head
+    $protected = @{}
+    $cur = -1; $count = 0
+    for ($i = 0; $i -lt $n; $i++) {
+        if ($src[$i] -clike "REPO *") { $cur = $count; $count++; $protected[$cur] = $false }
+        $sec[$i] = $cur
+        if ($cur -ge 0) {
+            $l = $src[$i]
+            if ($l -like "INCOMPLETE:*") { $protected[$cur] = $true }
+            elseif ($l -match '^newly red \(green last night\): (\d+),') { if ([int]$Matches[1] -gt 0) { $protected[$cur] = $true } }
+            elseif ($l -match '^units run: \d+, not run .*: (\d+)$') { if ([int]$Matches[1] -gt 0) { $protected[$cur] = $true } }
+        }
+    }
+    $tier = New-Object 'int[]' $n         # 0 = never cut, 1 accepted red, 2 still red, 3 other low-value
+    for ($i = 0; $i -lt $n; $i++) {
+        if ($sec[$i] -lt 0 -or $protected[$sec[$i]] -or $src[$i] -clike "REPO *" -or $src[$i].Trim() -eq "") { continue }
+        if ($src[$i] -like "accepted red:*") { $tier[$i] = 1 }
+        elseif ($src[$i] -like "still red:*") { $tier[$i] = 2 }
+        elseif ($src[$i] -like "note:*") { $tier[$i] = 3 }
+    }
+    $tail = $(if ("" + $FullPath -ne "") { ConvertTo-HordeNightlyText ("Full report: " + $FullPath) } else { "" })
+    $cutSet = @{}
+    $build = {
+        param($withNote)
+        $out = New-Object System.Collections.Generic.List[string]
+        $done = @{}
+        for ($i = 0; $i -lt $n; $i++) {
+            if (-not $cutSet.ContainsKey($i)) { $out.Add($src[$i]); continue }
+            $s = $sec[$i]
+            if ($done.ContainsKey($s)) { continue }
+            $done[$s] = $true
+            $a = 0; $st = 0; $o = 0
+            for ($j = 0; $j -lt $n; $j++) { if ($sec[$j] -eq $s -and $cutSet.ContainsKey($j)) { if ($tier[$j] -eq 1) { $a++ } elseif ($tier[$j] -eq 2) { $st++ } else { $o++ } } }
+            $msg = "... " + $a + " accepted-red and " + $st + " still-red lines cut"
+            if ($o -gt 0) { $msg += " and " + $o + " other lines" }
+            $out.Add($msg)
+        }
+        if ($withNote) { $out.Add("(over the limit: the lines of repos with newly red or unrun units are kept whole, the rest was cut as far as it goes)") }
+        if ($tail -ne "") { $out.Add($tail) }
+        return ($out -join "`n")
+    }
+    foreach ($t in 1, 2, 3) {
+        if ((& $build $false).Length -le $Limit) { break }
+        foreach ($i in @((($n - 1)..0) | Where-Object { $tier[$_] -eq $t })) {
+            $cutSet[$i] = $true
+            if ((& $build $false).Length -le $Limit) { break }
+        }
+    }
+    $text = & $build $false
+    if ($text.Length -gt $Limit) { $text = & $build $true }
+    return $text
 }
 
 # ---------------------------------------------------------------------------------------------------------------
