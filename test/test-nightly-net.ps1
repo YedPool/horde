@@ -428,7 +428,7 @@ $hRow = [pscustomobject]@{ repo = "Y/horde"; tip = "abcdef01"; lastTip = "012345
     culprits = @(); notes = @(); incomplete = "the night ran out" }
 $bigRep = New-HordeNightlyReport -Date "2026-12-03" -Repos @($uRow, $hRow)
 # The real budget is 6000; this fixture is smaller than the real night's, so the same logic is driven with a budget it overruns.
-$lim = 1500
+$lim = 1200
 Check ($bigRep.Length -gt ($lim + 600)) ("CONTROL: the report is well over the test budget (" + $bigRep.Length + " against " + $lim + ")")
 $fullPath = "C:\reports\2026-12-03.txt"
 $mailCmd = Get-Command New-HordeNightlyMailBody -ErrorAction SilentlyContinue

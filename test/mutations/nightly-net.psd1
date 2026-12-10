@@ -232,5 +232,14 @@
         @{ Name = "guards-notice-keeps-the-first-700"
            Find = '$text.Substring($text.Length - 700)'
            Replace = '$text.Substring(0, 700)' }
+        @{ Name = "mail-body-cuts-still-red-before-accepted-red"
+           Find = 'foreach ($t in 1, 2, 3) {'
+           Replace = 'foreach ($t in 2, 1, 3) {' }
+        @{ Name = "mail-body-unrun-section-not-protected"
+           Find = 'not run .*: (\d+)$'') { if ([int]$Matches[1] -gt 0) { $protected[$cur] = $true } }'
+           Replace = 'not run .*: (\d+)$'') { if ([int]$Matches[1] -gt 999) { $protected[$cur] = $true } }' }
+        @{ Name = "mail-body-incomplete-section-not-protected"
+           Find = 'if ($l -like "  INCOMPLETE:*") { $protected[$cur] = $true }'
+           Replace = 'if ($l -like "  INCOMPLETE-NOT:*") { $protected[$cur] = $true }' }
     )
 }

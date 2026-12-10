@@ -806,9 +806,11 @@ try {
     $body = New-HordeNightlyReport -Date $Date -Repos $repoRows -Memory $memory -AppLines @($script:AppCloser.lines) -CoverageFloorPercent $CoverageFloorPercent -StatusLines $statusLines
     $thin = @(Get-HordeNightlyCoverageFindings -Repos $repoRows -FloorPercent $CoverageFloorPercent)
     if ($thin.Count -gt 0) { Write-NightlyNetLine ("below the coverage floor of " + $CoverageFloorPercent + " percent: " + ($thin -join ", ")) }
-    if ($body.Length -gt 6000) { $body = $body.Substring(0, 6000) + " ...cut, the full report is in the report folder." }
+    # T-0577: the report file holds the WHOLE report, never cut. The tell sends a mail copy beside it, cut by priority to the mail size limit.
     $file = Join-Path $ReportDir ($Date + ".txt")
+    $mailFile = Get-HordeNightlyMailPath -ReportPath $file
     [System.IO.File]::WriteAllText($file, $body + "`n")
+    [System.IO.File]::WriteAllText($mailFile, (New-HordeNightlyMailBody -Report $body -Limit 6000 -FullPath $file) + "`n")
     Write-NightlyNetLine ("report written: " + $file)
     # Released here, after the bisects and the report (T-0447): the night of 2026-11-08 released it before its bisects, two
     # lanes' retry loops took the slot within a second, and the night's only bisect gave up after 900 s. A bisect step may
@@ -835,14 +837,14 @@ try {
         foreach ($pl in $postLines) { Write-NightlyNetLine $pl }
         try {
             $body = New-HordeNightlyReport -Date $Date -Repos $repoRows -Memory $memory -AppLines @($script:AppCloser.lines) -CoverageFloorPercent $CoverageFloorPercent -StatusLines $postLines
-            if ($body.Length -gt 6000) { $body = $body.Substring(0, 6000) + " ...cut, the full report is in the report folder." }
             [System.IO.File]::WriteAllText($file, $body + "`n")
+            [System.IO.File]::WriteAllText($mailFile, (New-HordeNightlyMailBody -Report $body -Limit 6000 -FullPath $file) + "`n")
         } catch { Write-NightlyNetLine ("the report could not be rewritten with the status result: " + (ConvertTo-HordeNightlyText ("" + $_.Exception.Message))) }
     }
     # The state is ALWAYS saved (review of PR 380, finding 2): tonight's verdicts and tip are test facts whether or not M
     # heard them. What M did not hear is kept apart, pending, and re-listed in every report until a tell succeeds. Each
     # repo's save is its own try: one that throws after the tell must not turn a delivered report into a FAILED night.
-    $told = Send-NightlyReport $file
+    $told = Send-NightlyReport $mailFile
     if ($told -ne 0) { Write-NightlyNetLine "the report was not told: tonight's findings stay pending and the next report lists them again" }
     $saved = $true
     for ($i = 0; $i -lt $ctxs.Count; $i++) {
