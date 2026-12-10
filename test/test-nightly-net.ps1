@@ -1325,6 +1325,18 @@ Write-Output ("heavy-slot: running " + $Script + " with 5 GB free, output in " +
     Check ($s9.sent.Count -eq 0 -and $s9.log -like "*subset run*no commit status posted*") "T-0562: a person's -Limit run (a partial night) posts nothing"
     $s7 = Invoke-StatusNight -Name "Sp" -Token $stPlant -More @("-Plan")
     Check ($s7.sent.Count -eq 0) "T-0562: -Plan posts nothing"
+    # T-0588 slice 2: the orchestrator hands the stale-meter alarm to the report. A stand-in meter program answers (the suite never reads the real one).
+    $mtStale = Join-Path $bc "meter-stale.mjs"; $mtFresh = Join-Path $bc "meter-fresh.mjs"
+    [System.IO.File]::WriteAllText($mtStale, "console.log(JSON.stringify({ exists: true, rows: 5, newest: Date.now() - 49 * 3600000 }));" + "`n")
+    [System.IO.File]::WriteAllText($mtFresh, "console.log(JSON.stringify({ exists: true, rows: 5, newest: Date.now() - 60000 }));" + "`n")
+    $s13 = Invoke-StatusNight -Name "Zs" -More @("-MeterCli", $mtStale)
+    Check ($s13.report -like "*FLEET METER*2 days old*register-schedule.ps1*") ("T-0588: a stale meter is named in the night's report (" + (@($s13.report -split "`n" | Where-Object { $_ -like "*FLEET METER*" }) -join " | ") + ")")
+    Check ($s13.log -like "*FLEET METER*") "T-0588: and in the night's log"
+    $s13t = Invoke-StatusNight -Name "Zt" -Token $stPlant -More @("-MeterCli", $mtStale)
+    Check ($s13t.report -like "*FLEET METER*register-schedule.ps1*") "T-0588: and the report rewritten after the commit status posts keeps it"
+    $s14 = Invoke-StatusNight -Name "Zf" -More @("-MeterCli", $mtFresh)
+    Check ($s14.report -notlike "*FLEET METER*") "T-0588: a fresh meter adds nothing to the report"
+    Check ($s5.report -notlike "*FLEET METER*") "T-0588: a suite run with no -MeterCli never reads the real meter"
     $busyName = "Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N")
     $busyLock = New-Object System.Threading.Mutex($true, $busyName)
     try { $s8 = Invoke-StatusNight -Name "Sb" -Token $stPlant -Mutex $busyName } finally { $busyLock.ReleaseMutex(); $busyLock.Dispose() }

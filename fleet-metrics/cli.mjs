@@ -10,8 +10,11 @@
 //                          latency: only messages with a hop in the last n days (default 7)
 //   --max-ms <n>           collect: stop between files after n ms (default 240000) and say partial
 //   --session <id>         live: refresh only this session (default: every session changed in the last 10 minutes)
+//   --json                 status: one line of JSON {exists, rows, newest} for a reader (the nightly net's stale-meter alarm); it
+//                          never makes the database: a home with no meter database answers {"exists":false}
 //   --journal <dir>        collect: the relay journal to read hops from (default: <HORDE_HOME>/relay/journal)
-import { resolveHome } from './home.mjs';
+import fs from 'node:fs';
+import { resolveHome, dbPathFor } from './home.mjs';
 import { openStore, SCHEMA_VERSION } from './store.mjs';
 import { runCollect, runLive, liveLines, summaryLine, mailLine } from './collect.mjs';
 import { latencyPairs, latencyLines } from './mail.mjs';
@@ -22,6 +25,7 @@ function parseArgs(argv) {
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--dry-run') o.flags.dryRun = true;
+    else if (a === '--json') o.flags.json = true;
     else if (['--projects', '--registry', '--agents', '--horde-script', '--since-days', '--max-ms', '--session', '--journal'].includes(a)) o.flags[a.slice(2).replace(/-(\w)/g, (_, c) => c.toUpperCase())] = argv[++i];
     else { o.bad = a; break; }
   }
@@ -42,7 +46,7 @@ export const DEFAULT_LATENCY_DAYS = 7;
 export async function main(argv, env = process.env, out = (s) => process.stdout.write(s + '\n'), err = (s) => process.stderr.write(s + '\n')) {
   const a = parseArgs(argv);
   if (!['collect', 'live', 'latency', 'watch-limits', 'status'].includes(a.verb) || a.bad) {
-    err('usage: cli.mjs collect | live [--session <id>] | latency | watch-limits [--dry-run] | status' + (a.bad ? ' (unknown option ' + a.bad + ')' : ''));
+    err('usage: cli.mjs collect | live [--session <id>] | latency | watch-limits [--dry-run] | status [--json]' + (a.bad ? ' (unknown option ' + a.bad + ')' : ''));
     return 1;
   }
   const home = resolveHome(env);
@@ -56,6 +60,8 @@ export async function main(argv, env = process.env, out = (s) => process.stdout.
   }
   // A session id is hex and dashes: anything else is refused before it can reach a file name match.
   if (a.flags.session !== undefined && !SESSION_ID.test(a.flags.session)) { err('--session must be a session id (8 to 64 hex digits and dashes)'); return 2; }
+  // The status read for a program must never make the database: a box that never ran the meter would grow an empty one.
+  if (a.verb === 'status' && a.flags.json && !fs.existsSync(dbPathFor(home.home))) { out(JSON.stringify({ exists: false })); return 0; }
   let store;
   try {
     store = openStore(home.home);
@@ -84,6 +90,12 @@ export async function main(argv, env = process.env, out = (s) => process.stdout.
     } else {
       const stats = store.tableStats();
       const now = Date.now();
+      if (a.flags.json) {
+        let rows = 0; let top = 0;
+        for (const s of Object.values(stats)) { rows += s.rows; top = Math.max(top, s.newest || 0); }
+        out(JSON.stringify({ exists: true, rows, newest: top }));
+        return 0;
+      }
       out('database: ' + store.file + ' (schema ' + SCHEMA_VERSION + ')');
       let newest = 0;
       for (const [t, s] of Object.entries(stats)) {

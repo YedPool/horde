@@ -77,16 +77,16 @@ if ($null -eq $node) {
     & $node.Source $seed $homeOld ([string](49 * 3600000))
     & $node.Source $seed $homeNew ([string](5 * 60000))
 
-    $r = Read-HordeNightlyMeterStatus -CliPath $cli -Home $homeNone
+    $r = Read-HordeNightlyMeterStatus -CliPath $cli -HordeHome $homeNone
     Check ($r.ok) ("no meter database: the read works (" + $r.detail + ")")
     Check (-not (Test-Path -LiteralPath (Join-Path $homeNone "metrics"))) "and made nothing in the home (a check never creates the database)"
     Check (@(Get-HordeNightlyMeterLines -Read $r -NowMs ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())).Count -eq 0) "never set up: no alarm"
-    $r = Read-HordeNightlyMeterStatus -CliPath $cli -Home $homeOld
+    $r = Read-HordeNightlyMeterStatus -CliPath $cli -HordeHome $homeOld
     $l = @(Get-HordeNightlyMeterLines -Read $r -NowMs ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()))
     Check ($l.Count -eq 1 -and $l[0] -clike "*2 days*") ("a 49 h old row in a real meter database: the alarm (" + ($l -join " | ") + ")")
-    $r = Read-HordeNightlyMeterStatus -CliPath $cli -Home $homeNew
+    $r = Read-HordeNightlyMeterStatus -CliPath $cli -HordeHome $homeNew
     Check (@(Get-HordeNightlyMeterLines -Read $r -NowMs ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())).Count -eq 0) "a 5 min old row: no alarm"
-    $r = Read-HordeNightlyMeterStatus -CliPath (Join-Path $tmp "no-such-cli.mjs") -Home $homeNew
+    $r = Read-HordeNightlyMeterStatus -CliPath (Join-Path $tmp "no-such-cli.mjs") -HordeHome $homeNew
     Check (-not $r.ok) "a meter program that is not there: not ok, said by the report line"
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }

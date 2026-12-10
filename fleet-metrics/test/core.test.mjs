@@ -169,6 +169,25 @@ test('command line: collect then status against a temp home', () => {
   r.done();
 });
 
+test('status --json: no database answers exists false and makes none; with rows it gives the newest row (T-0588)', () => {
+  const r = rig();
+  const none = r.cli('status', '--json');
+  assert.equal(none.status, 0, none.stderr);
+  assert.deepEqual(JSON.parse(none.stdout), { exists: false });
+  assert.ok(!fs.existsSync(path.join(r.home, 'metrics')), 'a status read made no database folder');
+  const t = Date.now() - 3600000;
+  fs.writeFileSync(path.join(r.projects, 's1.log'), line('a', t) + line('b', t - 5000));
+  assert.equal(r.cli('collect').status, 0);
+  const st = r.cli('status', '--json');
+  assert.equal(st.status, 0, st.stderr);
+  assert.equal(st.stdout.trim().split(String.fromCharCode(10)).length, 1, 'one line');
+  const j = JSON.parse(st.stdout);
+  assert.equal(j.exists, true);
+  assert.equal(j.rows, 2);
+  assert.equal(j.newest, t);
+  r.done();
+});
+
 test('an alert is recorded once: a second markAlerted changes nothing and says so', () => {
   const r = rig();
   const s = openStore(r.home);
