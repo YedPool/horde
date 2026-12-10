@@ -71,6 +71,8 @@ function Get-Left {
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
     $n = @(Get-HordeTestBrowserProcesses -ProfileDir $ProfileDir).Count
     while ($n -gt 0 -and $clock.Elapsed.TotalSeconds -lt 10) { Start-Sleep -Milliseconds 250; $n = @(Get-HordeTestBrowserProcesses -ProfileDir $ProfileDir).Count }
+    # A listing that FAILED reads as empty: -1, so no "-eq 0" passes on an error (T-0584 follow-up).
+    if ($n -eq 0 -and ("" + $script:HordeTestBrowserListError) -ne "") { return -1 }
     return $n
 }
 function Start-Scenario {

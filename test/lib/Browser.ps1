@@ -178,6 +178,7 @@ function Stop-HordeTestBrowser {
     if ($null -eq $Browser) { return [pscustomobject]@{ left = 0; profileGone = $true; said = "no browser was started" } }
     $left = 0
     $leftIds = ""
+    $extra = @()
     if (-not $Browser.stopped) {
         $Browser.stopped = $true
         try {
@@ -194,14 +195,36 @@ function Stop-HordeTestBrowser {
         # 12-08 failed that check, one of them with the stop saying "ended, profile removed". So the stop
         # waits for that same instrument to list nothing, by process id, up to a deadline, and names any
         # id still listed. Nothing is killed here: every id is already ended through the job.
+        # A LISTING THAT FAILS IS NOT AN EMPTY LISTING (T-0584 follow-up): the instrument reports a failure in
+        # $script:HordeTestBrowserListError (or a stand-in throws), and that counts as not clean (left >= 1),
+        # is said, and is polled again until the deadline in case the next read works. A setting that is not
+        # a number falls back to 10 s and says so, so the profile removal below is always reached.
         $seen = @()
-        $deadline = $(if ($null -ne (Get-Variable -Name HordeTestBrowserSettleSeconds -Scope Script -ErrorAction SilentlyContinue)) { [double]$script:HordeTestBrowserSettleSeconds } else { 10.0 })
-        $settle = [System.Diagnostics.Stopwatch]::StartNew()
+        $listErr = ""
+        $extra = @()
         try {
-            $seen = @(Get-HordeTestBrowserProcesses -ProfileDir $Browser.profile)
-            while ($seen.Count -gt 0 -and $settle.Elapsed.TotalSeconds -lt $deadline) { Start-Sleep -Milliseconds 100; $seen = @(Get-HordeTestBrowserProcesses -ProfileDir $Browser.profile) }
-        } catch { $seen = @() }
+            $deadline = 10.0
+            $setting = Get-Variable -Name HordeTestBrowserSettleSeconds -Scope Script -ErrorAction SilentlyContinue
+            if ($null -ne $setting) {
+                $parsed = 0.0
+                if ([double]::TryParse(("" + $setting.Value), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsed) -and -not [double]::IsNaN($parsed) -and -not [double]::IsInfinity($parsed)) { $deadline = $parsed }
+                else { $extra += ("settle seconds '" + $setting.Value + "' is not a number, used 10") }
+            }
+            $settle = [System.Diagnostics.Stopwatch]::StartNew()
+            while ($true) {
+                $script:HordeTestBrowserListError = ""
+                try {
+                    # The snapshot call is bounded by what remains of the deadline (whole seconds, at least 1).
+                    $seen = @(Get-HordeTestBrowserProcesses -ProfileDir $Browser.profile -TimeoutSec ([Math]::Max(1, [int][Math]::Ceiling($deadline - $settle.Elapsed.TotalSeconds))))
+                    $listErr = "" + $script:HordeTestBrowserListError
+                } catch { $seen = @(); $listErr = "" + $_.Exception.Message }
+                if ($seen.Count -eq 0 -and $listErr -eq "") { break }
+                if ($settle.Elapsed.TotalSeconds -ge $deadline) { break }
+                Start-Sleep -Milliseconds 100
+            }
+        } catch { $listErr = "settle step failed: " + $_.Exception.Message }
         if ($seen.Count -gt 0) { $left = [Math]::Max([int]$left, $seen.Count); $leftIds = "" + ($seen -join ",") }
+        if ($listErr -ne "") { $left = [Math]::Max([int]$left, 1); $extra += ("process listing failed: " + $listErr) }
     }
     # The files are free once their processes are gone, but Windows may finish closing a handle a moment
     # later: a few tries, then the folder's state is said, never hidden.
@@ -212,16 +235,27 @@ function Stop-HordeTestBrowser {
         if (-not $gone) { Start-Sleep -Milliseconds 250 }
     }
     $said = $(if ($left -eq 0 -and $gone) { "ended, profile removed" } else { "" + $left + " process(es) left" + $(if ($leftIds -ne "") { " (pid " + $leftIds + ")" } else { "" }) + ", profile " + $(if ($gone) { "removed" } else { "NOT removed" }) })
+    if ($extra.Count -gt 0) { $said += " [" + ($extra -join "; ") + "]" }
     return [pscustomobject]@{ left = $left; profileGone = $gone; said = $said }
 }
 
 function Get-HordeTestBrowserProcesses {
     # The processes now running with -ProfileDir as their --user-data-dir, by their command lines: the
     # outside check that a browser is gone, which does not rely on the job's own count. Process ids.
-    param([Parameter(Mandatory = $true)][string]$ProfileDir)
+    #
+    # A FAILED LISTING IS NOT AN EMPTY ONE (T-0584 follow-up). When the process listing itself fails the
+    # list returned is empty and the reason is left in $script:HordeTestBrowserListError ("" after a
+    # listing that worked), so a caller that must not pass a dirty state on an error can ask. -TimeoutSec
+    # (Get-CimInstance -OperationTimeoutSec, present in 5.1 and 7, checked with Get-Command) bounds the call.
+    param([Parameter(Mandatory = $true)][string]$ProfileDir, [int]$TimeoutSec = 0)
+    $script:HordeTestBrowserListError = ""
     $needle = "--user-data-dir=" + $ProfileDir
     $quotedNeedle = '--user-data-dir="' + $ProfileDir
-    return @(Get-CimInstance -ClassName Win32_Process -Filter "Name='chrome.exe'" -ErrorAction SilentlyContinue | Where-Object {
+    $query = @{ ClassName = "Win32_Process"; Filter = "Name='chrome.exe'"; ErrorAction = "Stop" }
+    if ($TimeoutSec -gt 0) { $query.OperationTimeoutSec = $TimeoutSec }
+    $rows = @()
+    try { $rows = @(Get-CimInstance @query) } catch { $script:HordeTestBrowserListError = "" + $_.Exception.Message; return @() }
+    return @($rows | Where-Object {
         $c = "" + $_.CommandLine
         $c.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or $c.IndexOf($quotedNeedle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
     } | ForEach-Object { [int]$_.ProcessId })
