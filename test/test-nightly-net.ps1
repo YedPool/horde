@@ -449,6 +449,16 @@ if ($null -ne $mailCmd) {
     $small = New-HordeNightlyMailBody -Report $bigRep -Limit 300 -FullPath $fullPath
     Check ($small -like "*newly red (green last night): 3,*" -and $small -like "*INCOMPLETE: the night ran out*") "a limit the must-keep lines overrun never drops a newly red repo"
     Check ($small -like "*over the limit*" -and ($small -split "`n")[-1] -like ("*" + $fullPath)) "and says it is over the limit, still ending with the full path"
+    # One trait at a time: a section protected by ONLY its INCOMPLETE line, or ONLY its unrun units, keeps its still-red lines.
+    foreach ($trait in "INCOMPLETE: the night ran out", "units run: 5, not run (slot, memory or night ran out): 2") {
+        $inc = $(if ($trait -like "INCOMPLETE*") { $trait } else { "" })
+        $run = $(if ($trait -like "units run*") { $trait } else { "units run: 5, not run (slot, memory or night ran out): 0" })
+        $one = @("Nightly net 2026-12-03: 0 newly red across 2 repos.", "", "REPO A/one: tip aa, last night bb, 0 merges in between.")
+        if ($inc -ne "") { $one += $inc }
+        $one += @("guards: green", $run, "newly red (green last night): 0, still red: 2, red with no verdict last night: 0, fixed: 0", "still red: a1|ps51", "still red: a2|ps51", "", "REPO B/two: tip cc, last night dd, 0 merges in between.", "guards: green", "units run: 5, not run (slot, memory or night ran out): 0", "newly red (green last night): 0, still red: 2, red with no verdict last night: 0, fixed: 0", "still red: b1|ps51", "still red: b2|ps51")
+        $oneMail = New-HordeNightlyMailBody -Report ($one -join "`n") -Limit 100 -FullPath $fullPath
+        Check ($oneMail -like "*still red: a1|ps51*" -and $oneMail -like "*still red: a2|ps51*" -and $oneMail -notlike "*still red: b1|ps51*") ("a section protected only by '" + $trait.Substring(0, 12) + "' keeps its still-red lines, the quiet one loses its own")
+    }
     $short = New-HordeNightlyMailBody -Report "Nightly net 2026-12-03: 0 newly red across 1 repos. green" -Limit 6000 -FullPath $fullPath
     Check ($short -like "Nightly net*green*" -and $short -like ("*" + $fullPath)) "a short report is kept whole and still ends with the path"
 }
