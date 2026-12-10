@@ -177,6 +177,7 @@ function Stop-HordeTestBrowser {
     param($Browser)
     if ($null -eq $Browser) { return [pscustomobject]@{ left = 0; profileGone = $true; said = "no browser was started" } }
     $left = 0
+    $leftIds = ""
     if (-not $Browser.stopped) {
         $Browser.stopped = $true
         try {
@@ -187,6 +188,20 @@ function Stop-HordeTestBrowser {
             $left = [HordeTestBrowserJobV1]::Active($Browser.job)
             while ($left -ne 0 -and $clock.Elapsed.TotalSeconds -lt 10) { Start-Sleep -Milliseconds 100; $left = [HordeTestBrowserJobV1]::Active($Browser.job) }
         } finally { [HordeTestBrowserJobV1]::Close($Browser.job) }
+        # THE JOB'S COUNT AT ZERO IS NOT THE SUITES' CHECK (T-0584). The suites then ask the outside
+        # instrument (Get-HordeTestBrowserProcesses, a Win32_Process snapshot by command line), and a
+        # process the job has ended can still be listed there for a moment: ten nightly logs 2026-10-26 to
+        # 12-08 failed that check, one of them with the stop saying "ended, profile removed". So the stop
+        # waits for that same instrument to list nothing, by process id, up to a deadline, and names any
+        # id still listed. Nothing is killed here: every id is already ended through the job.
+        $seen = @()
+        $deadline = $(if ($null -ne (Get-Variable -Name HordeTestBrowserSettleSeconds -Scope Script -ErrorAction SilentlyContinue)) { [double]$script:HordeTestBrowserSettleSeconds } else { 10.0 })
+        $settle = [System.Diagnostics.Stopwatch]::StartNew()
+        try {
+            $seen = @(Get-HordeTestBrowserProcesses -ProfileDir $Browser.profile)
+            while ($seen.Count -gt 0 -and $settle.Elapsed.TotalSeconds -lt $deadline) { Start-Sleep -Milliseconds 100; $seen = @(Get-HordeTestBrowserProcesses -ProfileDir $Browser.profile) }
+        } catch { $seen = @() }
+        if ($seen.Count -gt 0) { $left = [Math]::Max([int]$left, $seen.Count); $leftIds = "" + ($seen -join ",") }
     }
     # The files are free once their processes are gone, but Windows may finish closing a handle a moment
     # later: a few tries, then the folder's state is said, never hidden.
@@ -196,7 +211,7 @@ function Stop-HordeTestBrowser {
         $gone = -not (Test-Path -LiteralPath $Browser.profile)
         if (-not $gone) { Start-Sleep -Milliseconds 250 }
     }
-    $said = $(if ($left -eq 0 -and $gone) { "ended, profile removed" } else { "" + $left + " process(es) left, profile " + $(if ($gone) { "removed" } else { "NOT removed" }) })
+    $said = $(if ($left -eq 0 -and $gone) { "ended, profile removed" } else { "" + $left + " process(es) left" + $(if ($leftIds -ne "") { " (pid " + $leftIds + ")" } else { "" }) + ", profile " + $(if ($gone) { "removed" } else { "NOT removed" }) })
     return [pscustomobject]@{ left = $left; profileGone = $gone; said = $said }
 }
 

@@ -2,7 +2,7 @@
 #
 # T-0584. The end-of-suite check "the browser the suite started is ended, every process of it, and its
 # profile removed" failed now and then (ten nightly logs 2026-10-26 .. 12-08, test-pwa-browser and
-# test-cloudflare-accounts, both shells), once with its own text saying "ended, profile removed": the job
+# the hosted relay's accounts suite, both shells), once with its own text saying "ended, profile removed": the job
 # said no process was alive and the profile was gone, yet the outside instrument
 # (Get-HordeTestBrowserProcesses, a Win32_Process snapshot by command line) still listed a chrome
 # process an instant after the stop. test/test-browser-cleanup.ps1 already waits up to 10 s for that
