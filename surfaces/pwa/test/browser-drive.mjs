@@ -814,15 +814,22 @@ const commands = {
       }
     };
     const to = c.to === "top" ? "window.scrollTo(0, 0)" : "window.scrollTo(0, document.documentElement.scrollHeight - window.innerHeight - " + Number(c.dist) + ")";
+    // Only a window within 48 px of the bottom (chat-scroll.js STICK_PX) is moved by a redraw BY DESIGN, so only
+    // there is a redraw a reason to scroll again. Further up a redraw must leave the window where it is: one that
+    // moved it is a product fault, and a retry would scroll it away. There the place is returned as read, with
+    // redrawn true, for the caller's check to judge (review of PR 531, S2).
+    const retriable = c.to !== "top" && Number(c.dist) <= 48;
     for (let attempt = 1; attempt <= 3; attempt++) {
       await quiet("before the scroll");
-      await evaluate(to);
-      const drawn = await evaluate("window.__chatDraws.n");
-      if (c.disturb && attempt === 1) await evaluate("setTimeout(() => { window.HordeBridge.request('refresh'); }, 150), 0");
+      // The redraw count is taken in the SAME page call as the scroll, so a redraw cannot land between the two
+      // and be counted as already seen (review of PR 531, S1). disturb: a redraw made to land 150 ms later.
+      const drawn = await evaluate("(() => { const n = window.__chatDraws.n; " + to + "; " + (c.disturb && attempt === 1 ? "setTimeout(() => { window.HordeBridge.request('refresh'); }, 150); " : "") + "return n; })()");
       await sleep(400);
       await quiet("after the scroll");
       const place = await commands.chatPlace();
-      if ((await evaluate("window.__chatDraws.n")) === drawn) return place;
+      const redrawn = (await evaluate("window.__chatDraws.n")) !== drawn;
+      if (!redrawn) return { ...place, attempts: attempt, redrawn: attempt > 1 };
+      if (!retriable) return { ...place, attempts: attempt, redrawn: true };
     }
     throw new Error("chatScrollTo: the chat was redrawn after every scroll, three tries");
   },
