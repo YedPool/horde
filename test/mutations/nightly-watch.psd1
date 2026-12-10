@@ -16,8 +16,8 @@
            Find = '$d.AddDays(-$i).ToString('
            Replace = '$d.AddDays(-2 * $i).ToString(' }
         @{ Name = "boundary-minute-dropped"
-           Find = '.AddHours($Hour).AddMinutes($Minute).ToString('
-           Replace = '.AddHours($Hour).ToString(' }
+           Find = '-Time $Date.Date.AddHours($Hour).AddMinutes($Minute))'
+           Replace = '-Time $Date.Date.AddHours($Hour))' }
         @{ Name = "missing-task-is-fine"
            Find = 'return @("the scheduled task is missing or could not be read")'
            Replace = 'return @()' }
