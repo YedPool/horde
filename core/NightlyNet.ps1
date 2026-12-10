@@ -21,6 +21,7 @@
 # needs no real wait, slot or repository. No Set-StrictMode here: this file is dot-sourced.
 
 . (Join-Path $PSScriptRoot "JsonText.ps1")
+. (Join-Path $PSScriptRoot "TaskBoundary.ps1")
 
 function ConvertTo-HordeNightlyText {
     # One line of text safe for a tell: ASCII only, and no double quote, semicolon, angle bracket, backtick,
@@ -57,7 +58,7 @@ function Get-HordeNightlyTaskBoundary {
     # (T-0397). An offset pins one UTC instant, so the task registered with -05:00 on 10-23 fired at 21:00 on the
     # nights after the clocks changed (11-01 to 11-03) and the run refused itself. No offset means 22:00 local, always.
     param([datetime]$Date, [int]$Hour = 22, [int]$Minute = 0)
-    return ($Date.Date.AddHours($Hour).AddMinutes($Minute).ToString("yyyy-MM-dd'T'HH:mm:ss", [System.Globalization.CultureInfo]::InvariantCulture))
+    return (Get-HordeTaskWallClockBoundary -Time $Date.Date.AddHours($Hour).AddMinutes($Minute))
 }
 
 function Get-HordeNightlyDeadline {

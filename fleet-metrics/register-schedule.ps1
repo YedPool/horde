@@ -53,6 +53,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 . (Join-Path (Join-Path (Split-Path -Parent $PSScriptRoot) "core") "Home.ps1")
+. (Join-Path (Join-Path (Split-Path -Parent $PSScriptRoot) "core") "TaskBoundary.ps1")
 $effective = (Resolve-HordeHome).path
 if ($HordeHome -ne "") {
     if (-not (Test-HordeHomeRooted $HordeHome)) { throw ("-HordeHome must be an absolute path, not '" + $HordeHome + "'") }
@@ -91,7 +92,7 @@ foreach ($t in $tasks) {
     $argument = Get-MeterTaskArgument -MeterVerb $t.verb
     if ($PSCmdlet.ShouldProcess(($TaskFolder + $t.name), ("register: every " + $t.minutes + " min, below normal priority, conhost.exe --headless powershell.exe -EncodedCommand [" + (Get-MeterTaskCommand -MeterVerb $t.verb) + "]"))) {
         $action = New-ScheduledTaskAction -Execute $consoleHost -Argument $argument
-        $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes $t.minutes) -RepetitionDuration (New-TimeSpan -Days 3650)
+        $trigger = New-HordeRepeatingTaskTrigger -StartAfterMinutes 1 -EveryMinutes $t.minutes -DurationDays 3650
         $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes $t.limitMinutes) -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
         # 7 is BELOW_NORMAL_PRIORITY_CLASS; the cmdlet has no parameter for it.
         $settings.Priority = 7
