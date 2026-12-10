@@ -57,6 +57,9 @@
 # Uses the ScheduledTasks module that ships with Windows 8 and later. No Set-StrictMode here:
 # dot-sourced (see core/Tristate.ps1). Needs core/Tristate.ps1 and core/Schedule.ps1.
 
+# The one trigger builder (T-0588); this file is dot-sourced, so $PSScriptRoot is core\schedule.
+. (Join-Path (Split-Path -Parent $PSScriptRoot) "TaskBoundary.ps1")
+
 $script:HordeTaskAuthor = "Horde"
 
 function Test-HordeTaskSchedulerAvailable {
@@ -147,7 +150,7 @@ function New-HordeTaskSchedulerTask {
     param([Parameter(Mandatory = $true)]$Job, [Parameter(Mandatory = $true)][string]$UserId)
     $act = ConvertTo-HordeTaskAction -Job $Job
     $action = New-ScheduledTaskAction -Execute $act.program -Argument $act.arguments
-    $triggers = @(New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes($Job.everyMinutes)) -RepetitionInterval (New-TimeSpan -Minutes $Job.everyMinutes))
+    $triggers = @(New-HordeRepeatingTaskTrigger -StartAfterMinutes $Job.everyMinutes -EveryMinutes $Job.everyMinutes)
     if ($null -ne $Job.PSObject.Properties["atStartup"] -and $Job.atStartup -eq $true) { $triggers += New-ScheduledTaskTrigger -AtStartup }
     if ($null -ne $Job.PSObject.Properties["atLogon"] -and $Job.atLogon -eq $true) { $triggers += New-ScheduledTaskTrigger -AtLogOn -User $UserId }
     $settingArgs = @{
