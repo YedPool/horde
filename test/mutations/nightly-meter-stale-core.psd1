@@ -28,6 +28,15 @@
         @{ Name = "meter-answer-not-picked-from-the-json-line"
            Find = 'if ($run.code -eq 0 -and $obj.Count -gt 0) { $text = ("" + $obj[$obj.Count - 1]).Trim() }'
            Replace = '' }
+        @{ Name = "meter-heartbeat-ignored-rows-age-used"
+           Find = 'if ($null -ne $st.PSObject.Properties["lastCollectAt"] -and $null -ne $st.lastCollectAt) { $beat = [long]$st.lastCollectAt }'
+           Replace = '' }
+        @{ Name = "meter-no-heartbeat-no-fallback-to-rows"
+           Find = 'if ($stamp -le 0) { $what = "its newest row"; $stamp = $newest }'
+           Replace = '' }
+        @{ Name = "meter-heartbeat-preferred-over-nothing-only-when-rows"
+           Find = 'if ($stamp -le 0) { return @() }'
+           Replace = 'if ($stamp -le 0 -or $newest -le 0) { return @() }' }
         @{ Name = "meter-status-creates-nothing-check-dropped"
            Find = '$env:HORDE_HOME = $HordeHome'
            Replace = '$env:HORDE_HOME = $before' }

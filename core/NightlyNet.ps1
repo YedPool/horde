@@ -798,7 +798,7 @@ function Get-HordeNightlyMeterLines {
     # the check that does not depend on the meter's schedule. Pure: -Read is Read-HordeNightlyMeterStatus's answer, -NowMs
     # the clock. Returns the lines for the report head, "" free:
     #   no meter database at all, or one that never held a row: nothing (the meter was never set up on this box);
-    #   a newest row older than -StaleHours: one line naming the meter, its age and the likely cause and fix;
+    #   a last collect run (else, with no heartbeat yet, the newest row) older than -StaleHours: one line naming the meter, its age and the likely cause and fix;
     #   a status that could not be read: one line saying so (a check that fails quietly is the incident again).
     # 2 hours: the collect task runs every 15 minutes, so 2 h is eight missed runs, past any busy spell or a slow box, and
     # well under the nightly's own day. The nightly runs once a day, so one line per night is one alarm per episode.
@@ -808,14 +808,24 @@ function Get-HordeNightlyMeterLines {
     try { $st = $Read.text | ConvertFrom-Json } catch { $st = $null }
     if ($null -eq $st -or $null -eq $st.PSObject.Properties["exists"]) { return @("FLEET METER: its data age could not be read (the status answer was not understood), so its scheduled tasks are unchecked") }
     if (-not [bool]$st.exists) { return @() }
-    if ($null -eq $st.PSObject.Properties["newest"] -or [long]$st.newest -le 0) { return @() }
-    $ageMs = $NowMs - [long]$st.newest
+    # LIVENESS, NOT ACTIVITY (T-0588): the night reads the meter at about 06:00 to 06:30, the fleet's quietest hours, so the age of the
+    # newest row would often mean "the fleet was idle". Every collect run writes a heartbeat (lastCollectAt), found anything or not, and
+    # that is what is aged. An old database with no heartbeat yet falls back to its newest collect row; with neither: nothing is said.
+    $beat = 0L
+    if ($null -ne $st.PSObject.Properties["lastCollectAt"] -and $null -ne $st.lastCollectAt) { $beat = [long]$st.lastCollectAt }
+    $newest = 0L
+    if ($null -ne $st.PSObject.Properties["newest"] -and $null -ne $st.newest) { $newest = [long]$st.newest }
+    $what = "its last collect run"
+    $stamp = $beat
+    if ($stamp -le 0) { $what = "its newest row"; $stamp = $newest }
+    if ($stamp -le 0) { return @() }
+    $ageMs = $NowMs - $stamp
     if ($ageMs -le [long]($StaleHours * 3600000)) { return @() }
     $h = $ageMs / 3600000.0
     $inv = [System.Globalization.CultureInfo]::InvariantCulture
     $age = $(if ($h -lt 48) { $h.ToString("0.0", $inv) + " h" } else { [math]::Round($h / 24.0).ToString($inv) + " days" })
-    $on = [DateTimeOffset]::FromUnixTimeMilliseconds([long]$st.newest).ToString("yyyy-MM-dd")
-    return @(ConvertTo-HordeNightlyText ("FLEET METER: its newest row is " + $age + " old (from " + $on + "), so the meter has stopped collecting; its scheduled tasks may be missing: run fleet-metrics/register-schedule.ps1"))
+    $on = [DateTimeOffset]::FromUnixTimeMilliseconds($stamp).ToString("yyyy-MM-dd")
+    return @(ConvertTo-HordeNightlyText ("FLEET METER: " + $what + " is " + $age + " old (from " + $on + "), so the meter has stopped collecting; its scheduled tasks may be missing: run fleet-metrics/register-schedule.ps1"))
 }
 
 function Get-HordeNightlyMailPath {

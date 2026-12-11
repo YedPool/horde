@@ -10,13 +10,13 @@
 //                          latency: only messages with a hop in the last n days (default 7)
 //   --max-ms <n>           collect: stop between files after n ms (default 240000) and say partial
 //   --session <id>         live: refresh only this session (default: every session changed in the last 10 minutes)
-//   --json                 status: one line of JSON {exists, rows, newest} for a reader (the nightly net's stale-meter alarm); it
+//   --json                 status: one line of JSON {exists, rows, newest, lastCollectAt} for a reader (the nightly net's stale-meter alarm); it
 //                          never makes the database: a home with no meter database answers {"exists":false}.
 //                          newest is the newest row of the tables only collect writes (store.mjs COLLECT_TABLES), not of the limit watch's
 //   --journal <dir>        collect: the relay journal to read hops from (default: <HORDE_HOME>/relay/journal)
 import fs from 'node:fs';
 import { resolveHome, dbPathFor } from './home.mjs';
-import { openStore, SCHEMA_VERSION, COLLECT_TABLES } from './store.mjs';
+import { openStore, SCHEMA_VERSION, COLLECT_TABLES, HEARTBEAT_KEY } from './store.mjs';
 import { runCollect, runLive, liveLines, summaryLine, mailLine } from './collect.mjs';
 import { latencyPairs, latencyLines } from './mail.mjs';
 import { runWatch, watchSummary, hordeSender } from './watch-limits.mjs';
@@ -94,7 +94,9 @@ export async function main(argv, env = process.env, out = (s) => process.stdout.
       if (a.flags.json) {
         let rows = 0; let top = 0;
         for (const [t, s] of Object.entries(stats)) { rows += s.rows; if (COLLECT_TABLES.includes(t)) top = Math.max(top, s.newest || 0); }
-        out(JSON.stringify({ exists: true, rows, newest: top }));
+        // lastCollectAt: the heartbeat every collect run writes (store.mjs HEARTBEAT_KEY), ms, or null on a database collect never ran on since.
+        const beat = Date.parse(store.getState(HEARTBEAT_KEY) || '');
+        out(JSON.stringify({ exists: true, rows, newest: top, lastCollectAt: Number.isFinite(beat) ? beat : null }));
         return 0;
       }
       out('database: ' + store.file + ' (schema ' + SCHEMA_VERSION + ')');

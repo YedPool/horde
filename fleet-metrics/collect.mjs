@@ -20,7 +20,7 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { openReaders } from './readers.mjs';
-import { METRIC_TABLES } from './store.mjs';
+import { METRIC_TABLES, HEARTBEAT_KEY } from './store.mjs';
 import { collectMailHops } from './mail.mjs';
 
 // A chunk is capped so one huge transcript cannot need its whole size in memory at once. If a single
@@ -168,6 +168,9 @@ export async function runCollect({ store, opts = {}, readers = null, ctx = {} })
   } catch (e) {
     mail = { added: 0, skipped: 0, seen: 0, errors: 1, message: e && e.message ? e.message : String(e) };
   }
+  // THE HEARTBEAT (T-0588): every collect run says it ran, even one that found nothing new. Row age cannot tell a dead collect from a quiet
+  // fleet, and the nightly reads the meter in the fleet's quietest hours. Written after the work, so a run that threw earlier leaves the old one.
+  store.setState(HEARTBEAT_KEY, new Date(ctx.now ? ctx.now() : Date.now()).toISOString());
   return { files, bytes, rows, ms: clock() - t0, skippedOld, partial: left > 0, left, skipped: acc.skipped, errors: failures.length, failures, mail };
 }
 
