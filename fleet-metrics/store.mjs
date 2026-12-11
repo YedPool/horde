@@ -182,6 +182,9 @@ const MIGRATIONS = [
 export const SCHEMA_VERSION = MIGRATIONS.length;
 export const METRIC_TABLES = ['tokens_requests', 'tokens_turns', 'tokens_agents', 'tokens_limits', 'tokens_usage'];
 export const STAT_TABLES = [...METRIC_TABLES, 'mail_hops'];
+// The tables only the scheduled collect task writes (tokens_limits is also written by the 2-minute limit watch, tokens_usage by
+// `live`), so their newest row proves collect is alive: a live limit watch must not hide a dead collect (T-0588 review).
+export const COLLECT_TABLES = ['tokens_requests', 'tokens_turns', 'tokens_agents', 'mail_hops'];
 
 const nz = (v) => (v === undefined ? null : v);
 

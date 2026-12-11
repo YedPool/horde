@@ -25,6 +25,9 @@
         @{ Name = "meter-lines-left-out-of-the-report"
            Find = 'foreach ($a in @($MeterLines)) { if ("" + $a -ne "") { $lines += ("" + $a) } }'
            Replace = '' }
+        @{ Name = "meter-answer-not-picked-from-the-json-line"
+           Find = 'if ($run.code -eq 0 -and $obj.Count -gt 0) { $text = ("" + $obj[$obj.Count - 1]).Trim() }'
+           Replace = '' }
         @{ Name = "meter-status-creates-nothing-check-dropped"
            Find = '$env:HORDE_HOME = $HordeHome'
            Replace = '$env:HORDE_HOME = $before' }

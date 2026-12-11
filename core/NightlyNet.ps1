@@ -783,7 +783,11 @@ function Read-HordeNightlyMeterStatus {
     try { $run = Invoke-HordeNightlyProcess -FilePath $node.Source -ArgumentList @($CliPath, "status", "--json") -TimeoutSeconds $TimeoutSeconds }
     finally { $env:HORDE_HOME = $before }
     if ($run.timedOut) { return [pscustomobject]@{ ok = $false; text = ""; detail = "it ran past " + $TimeoutSeconds + " s" } }
+    # Invoke-HordeNightlyProcess joins stdout AND stderr: node may print a warning beside the answer (T-0588 review), so the
+    # answer is the last line that is a JSON object. With none, the whole text stays and the report says it was not understood.
     $text = (@($run.lines) -join "`n").Trim()
+    $obj = @($run.lines | Where-Object { ("" + $_).Trim() -clike "{*" })
+    if ($run.code -eq 0 -and $obj.Count -gt 0) { $text = ("" + $obj[$obj.Count - 1]).Trim() }
     if ($run.code -ne 0) { return [pscustomobject]@{ ok = $false; text = ""; detail = "exit " + $run.code + ": " + $text } }
     return [pscustomobject]@{ ok = $true; text = $text; detail = "" }
 }

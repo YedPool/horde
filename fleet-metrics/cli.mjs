@@ -11,11 +11,12 @@
 //   --max-ms <n>           collect: stop between files after n ms (default 240000) and say partial
 //   --session <id>         live: refresh only this session (default: every session changed in the last 10 minutes)
 //   --json                 status: one line of JSON {exists, rows, newest} for a reader (the nightly net's stale-meter alarm); it
-//                          never makes the database: a home with no meter database answers {"exists":false}
+//                          never makes the database: a home with no meter database answers {"exists":false}.
+//                          newest is the newest row of the tables only collect writes (store.mjs COLLECT_TABLES), not of the limit watch's
 //   --journal <dir>        collect: the relay journal to read hops from (default: <HORDE_HOME>/relay/journal)
 import fs from 'node:fs';
 import { resolveHome, dbPathFor } from './home.mjs';
-import { openStore, SCHEMA_VERSION } from './store.mjs';
+import { openStore, SCHEMA_VERSION, COLLECT_TABLES } from './store.mjs';
 import { runCollect, runLive, liveLines, summaryLine, mailLine } from './collect.mjs';
 import { latencyPairs, latencyLines } from './mail.mjs';
 import { runWatch, watchSummary, hordeSender } from './watch-limits.mjs';
@@ -92,7 +93,7 @@ export async function main(argv, env = process.env, out = (s) => process.stdout.
       const now = Date.now();
       if (a.flags.json) {
         let rows = 0; let top = 0;
-        for (const s of Object.values(stats)) { rows += s.rows; top = Math.max(top, s.newest || 0); }
+        for (const [t, s] of Object.entries(stats)) { rows += s.rows; if (COLLECT_TABLES.includes(t)) top = Math.max(top, s.newest || 0); }
         out(JSON.stringify({ exists: true, rows, newest: top }));
         return 0;
       }
