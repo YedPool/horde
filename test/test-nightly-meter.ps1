@@ -35,6 +35,17 @@ $over = @(Get-HordeNightlyMeterLines -Read (St ('{"exists":true,"rows":120,"newe
 Check ($over.Count -eq 1) "2 h and a minute old: an alarm"
 $ghost = @(Get-HordeNightlyMeterLines -Read (St '{"exists":false,"rows":9,"newest":1000}') -NowMs $now)
 Check ($ghost.Count -eq 0) "no database (exists false): nothing is said, whatever else the answer holds"
+# T-0588 liveness: the nightly reads at 06:00 to 06:30, the fleet's quietest hours, so rows alone would false-alarm on an idle fleet.
+$idle = @(Get-HordeNightlyMeterLines -Read (St ('{"exists":true,"rows":120,"newest":' + ($now - 5 * $hour) + ',"lastCollectAt":' + ($now - 5 * 60000) + '}')) -NowMs $now)
+Check ($idle.Count -eq 0) "an idle fleet (newest row 5 h old) with a collect run 5 min ago: no alarm"
+$dead = @(Get-HordeNightlyMeterLines -Read (St ('{"exists":true,"rows":120,"newest":' + ($now - 60000) + ',"lastCollectAt":' + ($now - 49 * $hour) + '}')) -NowMs $now)
+Check ($dead.Count -eq 1 -and $dead[0] -clike "*2 days*" -and $dead[0] -clike "*collect*" -and $dead[0] -clike "*register-schedule.ps1*") ("a fresh row but a collect run 49 h ago: the alarm, naming the last collect run (" + ($dead -join " | ") + ")")
+$beatEdge = @(Get-HordeNightlyMeterLines -Read (St ('{"exists":true,"rows":0,"newest":0,"lastCollectAt":' + ($now - 3 * $hour) + '}')) -NowMs $now)
+Check ($beatEdge.Count -eq 1) "a database with no rows but a 3 h old heartbeat: the alarm"
+$beatNone = @(Get-HordeNightlyMeterLines -Read (St ('{"exists":true,"rows":0,"newest":0,"lastCollectAt":' + ($now - 5 * 60000) + '}')) -NowMs $now)
+Check ($beatNone.Count -eq 0) "no rows but a fresh heartbeat: nothing is said"
+$noBeat = @(Get-HordeNightlyMeterLines -Read (St ('{"exists":true,"rows":120,"newest":' + ($now - 49 * $hour) + ',"lastCollectAt":null}')) -NowMs $now)
+Check ($noBeat.Count -eq 1) "an old database with no heartbeat falls back to the newest collect row: the alarm"
 $never = @(Get-HordeNightlyMeterLines -Read (St '{"exists":false}') -NowMs $now)
 Check ($never.Count -eq 0) "no meter database on this box: nothing is said (the meter was never set up here)"
 $empty = @(Get-HordeNightlyMeterLines -Read (St '{"exists":true,"rows":0,"newest":0}') -NowMs $now)
