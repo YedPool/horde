@@ -33,12 +33,14 @@ $edge = @(Get-HordeNightlyMeterLines -Read (St ('{"exists":true,"rows":120,"newe
 Check ($edge.Count -eq 0) "exactly 2 h old: not yet an alarm (the threshold is past 2 h)"
 $over = @(Get-HordeNightlyMeterLines -Read (St ('{"exists":true,"rows":120,"newest":' + ($now - 2 * $hour - 60000) + '}')) -NowMs $now)
 Check ($over.Count -eq 1) "2 h and a minute old: an alarm"
+$ghost = @(Get-HordeNightlyMeterLines -Read (St '{"exists":false,"rows":9,"newest":1000}') -NowMs $now)
+Check ($ghost.Count -eq 0) "no database (exists false): nothing is said, whatever else the answer holds"
 $never = @(Get-HordeNightlyMeterLines -Read (St '{"exists":false}') -NowMs $now)
 Check ($never.Count -eq 0) "no meter database on this box: nothing is said (the meter was never set up here)"
 $empty = @(Get-HordeNightlyMeterLines -Read (St '{"exists":true,"rows":0,"newest":0}') -NowMs $now)
 Check ($empty.Count -eq 0) "a database that never had a row: nothing is said"
 $bad = @(Get-HordeNightlyMeterLines -Read ([pscustomobject]@{ ok = $false; text = ""; detail = "node is not on the PATH" }) -NowMs $now)
-Check ($bad.Count -eq 1 -and $bad[0] -clike "*could not be read*") "a status that could not be read is said, never silent"
+Check ($bad.Count -eq 1 -and $bad[0] -clike "*could not be read*" -and $bad[0] -clike "*node is not on the PATH*") "a status that could not be read is said with its reason, never silent"
 $junk = @(Get-HordeNightlyMeterLines -Read (St 'not json') -NowMs $now)
 Check ($junk.Count -eq 1 -and $junk[0] -clike "*could not be read*") "an answer that is not JSON is said too"
 

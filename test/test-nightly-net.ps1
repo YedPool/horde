@@ -1337,6 +1337,16 @@ Write-Output ("heavy-slot: running " + $Script + " with 5 GB free, output in " +
     $s14 = Invoke-StatusNight -Name "Zf" -More @("-MeterCli", $mtFresh)
     Check ($s14.report -notlike "*FLEET METER*") "T-0588: a fresh meter adds nothing to the report"
     Check ($s5.report -notlike "*FLEET METER*") "T-0588: a suite run with no -MeterCli never reads the real meter"
+    # A STALE real meter database in the suite's own home: a suite run with no -MeterCli must still not read it.
+    $mtSeed = Join-Path $bc "meter-seed.mjs"
+    [System.IO.File]::WriteAllText($mtSeed, ("import { openStore } from 'file:///" + ((Join-Path $root "fleet-metrics\store.mjs") -replace "\\", "/") + "';`n" + "const s = openStore(process.argv[2]);`n" + "s.db.prepare(""INSERT INTO tokens_requests (source, at, request_id, session_id, orc, rank, model, family, input, output, cache_read, cache_write_5m, cache_write_1h, context_tokens, cost_usd) VALUES ('tokens', ?, 'r1', 's1', 'T', 'unknown', 'm', 'opus', 1, 1, 0, 0, 0, 1, 0.5)"").run(Date.now() - 49 * 3600000);`n" + "s.close();`n"))
+    $mtNode = (Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if ($null -ne $mtNode) {
+        & $mtNode.Source $mtSeed $env:HORDE_HOME
+        Check (Test-Path -LiteralPath (Join-Path $env:HORDE_HOME "metrics\fleet.sqlite")) "CONTROL: the suite's own home now holds a stale meter database"
+        $s15 = Invoke-StatusNight -Name "Zr" -NoSenderArg
+        Check ($s15.report -notlike "*FLEET METER*" -and $s15.report -ne "") ("T-0588: a suite run does not read the home's stale meter (" + (@($s15.report -split "`n" | Where-Object { $_ -like "*FLEET METER*" }) -join " | ") + ")")
+    }
     $busyName = "Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N")
     $busyLock = New-Object System.Threading.Mutex($true, $busyName)
     try { $s8 = Invoke-StatusNight -Name "Sb" -Token $stPlant -Mutex $busyName } finally { $busyLock.ReleaseMutex(); $busyLock.Dispose() }

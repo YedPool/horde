@@ -17,8 +17,8 @@
            Find = 'if ($null -eq $st.PSObject.Properties["newest"] -or [long]$st.newest -le 0) { return @() }'
            Replace = '' }
         @{ Name = "meter-unreadable-is-silent"
-           Find = 'if (-not $Read.ok) { return @(ConvertTo-HordeNightlyText'
-           Replace = 'if (-not $Read.ok) { return @(); ConvertTo-HordeNightlyText' }
+           Find = 'if (-not $Read.ok) {'
+           Replace = 'if ($false) {' }
         @{ Name = "meter-alarm-without-the-fix"
            Find = 'its scheduled tasks may be missing: run fleet-metrics/register-schedule.ps1'
            Replace = 'its scheduled tasks may be missing' }
