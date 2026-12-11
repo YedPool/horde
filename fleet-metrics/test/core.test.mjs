@@ -188,6 +188,19 @@ test('status --json: no database answers exists false and makes none; with rows 
   r.done();
 });
 
+test('status --json newest ignores tokens_limits: the 2-minute limit watch writes it, and must not hide a dead collect (T-0588)', () => {
+  const r = rig();
+  const t = Date.now() - 49 * 3600000;
+  fs.writeFileSync(path.join(r.projects, 's1.log'), line('a', t));
+  assert.equal(r.cli('collect').status, 0);
+  const s = openStore(r.home);
+  s.apply({ tokens_limits: [{ at: Date.now() - 60000, session_id: 's', orc: 'T', hit_uuid: 'h9', limit_type: 'five_hour', resets_at: null }] }, null);
+  s.close();
+  const j = JSON.parse(r.cli('status', '--json').stdout);
+  assert.equal(j.newest, t, 'the newest row is the collector row, not the fresher limit hit');
+  r.done();
+});
+
 test('an alert is recorded once: a second markAlerted changes nothing and says so', () => {
   const r = rig();
   const s = openStore(r.home);

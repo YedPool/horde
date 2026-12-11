@@ -88,6 +88,22 @@ if ($null -eq $node) {
     Check ($l.Count -eq 1 -and $l[0] -clike "*2 days*") ("a 49 h old row in a real meter database: the alarm (" + ($l -join " | ") + ")")
     $r = Read-HordeNightlyMeterStatus -CliPath $cli -HordeHome $homeNew
     Check (@(Get-HordeNightlyMeterLines -Read $r -NowMs ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())).Count -eq 0) "a 5 min old row: no alarm"
+    # T-0588 review: node may print a warning on stderr next to the JSON on stdout (Invoke-HordeNightlyProcess joins both).
+    $warnCli = Join-Path $tmp "warn-cli.mjs"
+    [System.IO.File]::WriteAllText($warnCli, ("console.error('(node:1) ExperimentalWarning: SQLite is an experimental feature');" + "`n" + "console.log(JSON.stringify({ exists: true, rows: 3, newest: Date.now() - 49 * 3600000 }));" + "`n"))
+    $r = Read-HordeNightlyMeterStatus -CliPath $warnCli -HordeHome $homeNew
+    Check ($r.ok) "a warning on stderr beside a valid answer: the read is ok"
+    $l = @(Get-HordeNightlyMeterLines -Read $r -NowMs ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()))
+    Check ($l.Count -eq 1 -and $l[0] -clike "*2 days*" -and $l[0] -cnotlike "*not understood*") ("the answer is still understood: the stale alarm, not 'not understood' (" + ($l -join " | ") + ")")
+    $warnFresh = Join-Path $tmp "warn-fresh.mjs"
+    [System.IO.File]::WriteAllText($warnFresh, ("console.error('warning: something');" + "`n" + "console.log(JSON.stringify({ exists: true, rows: 3, newest: Date.now() - 60000 }));" + "`n"))
+    $r = Read-HordeNightlyMeterStatus -CliPath $warnFresh -HordeHome $homeNew
+    Check (@(Get-HordeNightlyMeterLines -Read $r -NowMs ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())).Count -eq 0) "a warning beside a fresh answer: no alarm"
+    $junkCli = Join-Path $tmp "junk-cli.mjs"
+    [System.IO.File]::WriteAllText($junkCli, ("console.error('warning only');" + "`n" + "console.log('no json here');" + "`n"))
+    $r = Read-HordeNightlyMeterStatus -CliPath $junkCli -HordeHome $homeNew
+    $l = @(Get-HordeNightlyMeterLines -Read $r -NowMs ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()))
+    Check ($l.Count -eq 1 -and $l[0] -clike "*could not be read*") "no line parses: the visible alarm still rises"
     $r = Read-HordeNightlyMeterStatus -CliPath (Join-Path $tmp "no-such-cli.mjs") -HordeHome $homeNew
     Check (-not $r.ok) "a meter program that is not there: not ok, said by the report line"
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
