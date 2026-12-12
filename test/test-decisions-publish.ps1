@@ -217,7 +217,7 @@ try {
     Write-Host ""
     Write-Host "=== a store that cannot be brought over says so (T-0601 follow-up) ===" -ForegroundColor Cyan
     $storeNow = { @(Get-ChildItem -LiteralPath (Get-HordeDecisionStoreRoot) -File | ForEach-Object { $_.Name }) }
-    $q2File = Write-List -Name "t0601-q2.json" -Text '{"title":"Second question?","kind":"yes-no","whatItIs":"Another one.","group":"t0601","askedBy":"orc-g"}'
+    $q2File = Write-List -Name "t0601-q2.json" -Text '{"title":"Is the second question stored?","kind":"yes-no","whatItIs":"Another one.","group":"t0601","askedBy":"orc-g"}'
     $before2 = & $storeNow
     $add2 = Invoke-HordeDecisionCommand -Verb add -Given @{ File = $q2File }
     $after2 = & $storeNow
@@ -229,7 +229,7 @@ try {
     Check ($hard.threw -eq "" -and $hard.failure -like "question 2 could not be brought into fleet.db: the import of the decisions store failed:*") ("an importer that fails hard is named as the failure (" + $hard.failure + $hard.threw + ")")
     Check ($hard.failure -notlike "*which is not in the decisions store*") "and the false 'not in the decisions store' is not repeated"
     # (a) a store with a gap: the importer exits 0 and says "source refused"; question 3 is in the store.
-    $q3File = Write-List -Name "t0601-q3.json" -Text '{"title":"Third question?","kind":"yes-no","whatItIs":"And another.","group":"t0601","askedBy":"orc-g"}'
+    $q3File = Write-List -Name "t0601-q3.json" -Text '{"title":"Is the third question stored?","kind":"yes-no","whatItIs":"And another.","group":"t0601","askedBy":"orc-g"}'
     $add3 = Invoke-HordeDecisionCommand -Verb add -Given @{ File = $q3File }
     Check ($add3.failure -eq "") "CONTROL: question 3 was added to the store"
     foreach ($f in $q2Files) { Remove-Item -LiteralPath (Join-Path (Get-HordeDecisionStoreRoot) $f) -Force }
