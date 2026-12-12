@@ -72,6 +72,43 @@ function Test-Held {
     return ($null -ne $d -and $d.action -ceq "wait" -and "$($d.reason)".Contains($Like) -and (Rang) -eq 0 -and @($Result.entries | Where-Object { $_.kind -ceq "nudge" }).Count -eq 0)
 }
 
+function Get-SimNextTick {
+    # THE NEXT PASS OF A SIMULATED WATCHER LOOP that runs every -Step s in life, as cheaply as is honest
+    # (T-0607: the four-, twenty-four- and sixty-hour runs below were 4,800 to 7,200 passes each, and a
+    # pass costs 30 to 59 ms: over 500 s a night). A pass is run on EVERY step within -Dense s either
+    # side of a mark - a time something happens or is due: a nudge typed, mail arriving or handed back,
+    # the next probe's due time - so the pass before a boundary, the one on it and the ones after it are
+    # all run; between marks, where nothing is due, a pass is run only every -Stride s, so a rule that
+    # fires early or late anywhere is still seen at the next one. Returns $null after -Last.
+    param([int]$At, [int]$Step, [int]$Last, $Marks, [int]$Dense, [int]$Stride)
+    if ($At -ge $Last) { return $null }
+    $next = $At + $Step
+    $ahead = $null
+    foreach ($m in @($Marks)) {
+        if ($null -eq $m) { continue }
+        if ($next -ge ([int]$m - $Dense) -and $next -le ([int]$m + $Dense)) { return [System.Math]::Min($next, $Last) }
+        if (([int]$m - $Dense) -gt $next -and ($null -eq $ahead -or ([int]$m - $Dense) -lt $ahead)) { $ahead = [int]$m - $Dense }
+    }
+    $jump = $At + $Stride
+    if ($null -ne $ahead -and $ahead -lt $jump) { $jump = $ahead }
+    $jump = [int]([System.Math]::Floor($jump / $Step) * $Step)
+    return [System.Math]::Min([System.Math]::Max($jump, $next), $Last)
+}
+function Test-Bracketed {
+    # Every boundary was sampled on both sides: for each time in -Events a pass was run one -Step before it
+    # and, unless that is past -Last, one -Step after it. A loop whose step skipped over a boundary - or
+    # jumped to it - fails this, whatever the loop's own checks happen to see.
+    param($Ticks, $Events, [int]$Step, [int]$Last, [int]$First = 0)
+    $have = New-Object 'System.Collections.Generic.HashSet[int]'
+    foreach ($k in @($Ticks)) { [void]$have.Add([int]$k) }
+    foreach ($e in @($Events)) {
+        if ($e - $Step -ge $First -and -not $have.Contains([int]($e - $Step))) { return $false }
+        if ($e + $Step -le $Last -and -not $have.Contains([int]($e + $Step))) { return $false }
+        if (-not $have.Contains([int]$e)) { return $false }
+    }
+    return $true
+}
+
 try {
 
 Write-Host ""
@@ -596,7 +633,16 @@ function HandOver {
     Seat 1 @{ OldestUnreadAt = $mail }
     $nudges = New-Object System.Collections.ArrayList
     $gave = New-Object System.Collections.ArrayList
-    for ($t = 0; $t -le $Seconds; $t += 3) {
+    # The passes run: all of them within 15 s of the start, of an acknowledgement or a new mail, of each
+    # nudge and of the second 600 s after it (when its hand-over comes back unread), and a pass a minute
+    # elsewhere - where a session that was handed over, or given up on, has nothing to be nudged for.
+    $last = [int]([System.Math]::Floor($Seconds / 3) * 3)
+    $marks = New-Object System.Collections.ArrayList
+    $ticks = New-Object System.Collections.ArrayList
+    foreach ($m in @(0, $AckAt, $NewMailAt)) { if ($null -ne $m) { [void]$marks.Add([int]$m) } }
+    $t = 0
+    while ($null -ne $t) {
+        [void]$ticks.Add($t)
         if ($null -ne $AckAt -and $t -eq $AckAt) { $acked = (At $t); $handedAt = $null; $mail = $null; Seat 1 @{ UnreadCount = 0; OldestUnreadAt = $null; LastAckedAt = $acked } }
         if ($null -ne $NewMailAt -and $t -eq $NewMailAt) { $mail = (At $t); $handedAt = $null; Seat 1 @{ OldestUnreadAt = $mail; LastAckedAt = $acked } }
         elseif ($null -ne $handedAt -and ($t - $handedAt) -ge 600) { $handedAt = $null; Seat 1 @{ OldestUnreadAt = $mail; LastAckedAt = $acked } }
@@ -606,11 +652,17 @@ function HandOver {
             if ($e.kind -ceq "gave-up") { [void]$gave.Add($e) }
             if ($e.kind -cne "nudge") { continue }
             [void]$nudges.Add($t)
+            [void]$marks.Add($t); [void]$marks.Add($t + 600)
             $handedAt = $t
             Seat 1 @{ UnreadCount = 0; OldestUnreadAt = $null; HandedOverCount = 1; OldestHandedOverAt = (At $t); LastAckedAt = $acked }
         }
+        # While the mail is unread and nobody has been given up on, a nudge may fall on ANY pass (its
+        # back-off ends when it ends), so every pass is run; the stretches that are skipped are the ones
+        # where the mail is handed over, or the session is given up on, and nothing can be nudged.
+        if ($null -eq $handedAt -and $gave.Count -eq 0) { [void]$marks.Add($t) }
+        $t = Get-SimNextTick -At $t -Step 3 -Last $last -Marks $marks -Dense 15 -Stride 60
     }
-    return [pscustomobject]@{ nudges = $nudges.ToArray(); gave = $gave.ToArray(); entryAtAck = $entryAtAck }
+    return [pscustomobject]@{ nudges = $nudges.ToArray(); gave = $gave.ToArray(); entryAtAck = $entryAtAck; ticks = $ticks.ToArray(); last = $last }
 }
 # THE SEQUENCE THE REVIEW OF PR 234 FOLLOWED THROUGH: nudge; the hook hands the mail over; nothing unread,
 # so the entry was dropped as "mail taken"; no acknowledgement; ten minutes on the mail is unread again,
@@ -620,11 +672,13 @@ Check (($held.nudges -join ",") -ceq "0" -and $script:ledger.ContainsKey((Sid 1)
 $four = HandOver -Seconds 14400
 Check (($four.nudges -join ",") -ceq "0,600,1200,1800,2400,3000" -and (Rang 1) -eq 6) ("each time the mail comes back unread it is nudged for under the SAME count: six nudges, one per hand-over, and no seventh in four hours (" + ($four.nudges -join ",") + ")")
 Check ($four.gave.Count -eq 1 -and $four.gave[0].id -ceq (Sid 1) -and "$($four.gave[0].reason)".StartsWith("6 nudges for its mail unread since 2026-10-12T07:59:00Z")) ("and it is given up on, once, at the sixth (" + $four.gave.Count + " gave-up lines)")
+Check (Test-Bracketed -Ticks $four.ticks -Events (@($four.nudges) + @($four.nudges | ForEach-Object { $_ + 600 } | Where-Object { $_ -le $four.last })) -Step 3 -Last $four.last) "BOUNDARIES SAMPLED: the pass before, the pass on and the pass after every nudge and every hand-over coming back unread were run - with the mail given up on it is still looked at at each return, and a sampling too coarse to see a boundary fails here"
 Check ($script:ledger.ContainsKey((Sid 1)) -and $script:ledger[(Sid 1)].attempts -eq 6 -and (Get-HordeWakeEntryValue $script:ledger[(Sid 1)] "gaveUp") -eq $true) "what was given up on is still held at the end, through every hand-over since"
 # CONTROL: an acknowledgement is what clears it, and a new mail is then knocked for from nothing.
 $ack = HandOver -Seconds 3600 -AckAt 900 -NewMailAt 1002
 Check ($ack.entryAtAck -eq $false) "CONTROL: the session acknowledges the mail - nothing unread, nothing handed over - and its entry is dropped on that pass"
 Check (($ack.nudges -join ",") -ceq "0,600,1005,1605,2205,2805,3405" -and $ack.gave.Count -eq 0 -and $script:ledger[(Sid 1)].attempts -eq 5 -and (Get-HordeWakeEntryValue $script:ledger[(Sid 1)] "mailAt") -eq (At 1002)) ("CONTROL: a NEW mail after it has a budget of its own: nudged at once and counted from one, the two nudges of the mail before not held against it (" + ($ack.nudges -join ",") + ")")
+Check (Test-Bracketed -Ticks $ack.ticks -Events (@($ack.nudges) + @(900, 1002)) -Step 3 -Last $ack.last) "BOUNDARIES SAMPLED: the passes either side of each nudge, of the acknowledgement and of the new mail were run"
 # A NEW MAIL DURING A HAND-OVER DOES NOT RESET THE OLD MAIL'S BUDGET (review of the before-live fixes).
 function HandOverTwo {
     # The loop of HandOver over ONE session with TWO mails: the first unread a minute before the start,
@@ -636,7 +690,16 @@ function HandOverTwo {
     $mails = @([pscustomobject]@{ at = -60; handed = $null }, [pscustomobject]@{ at = $SecondAt; handed = $null })
     $nudges = New-Object System.Collections.ArrayList
     $gave = New-Object System.Collections.ArrayList
-    for ($t = 0; $t -le $Seconds; $t += 3) {
+    # The passes run, as in HandOver: every one within 15 s of the start, of the second mail's arrival, of
+    # each nudge and of the second 600 s after it (when what it handed over comes back unread); and one a
+    # minute elsewhere, where a session given up on, or whose mail is handed over, has nothing to be nudged for.
+    $last = [int]([System.Math]::Floor($Seconds / 3) * 3)
+    $marks = New-Object System.Collections.ArrayList
+    $ticks = New-Object System.Collections.ArrayList
+    foreach ($m in @(0, $SecondAt)) { [void]$marks.Add([int]$m) }
+    $t = 0
+    while ($null -ne $t) {
+        [void]$ticks.Add($t)
         foreach ($m in $mails) { if ($null -ne $m.handed -and ($t - $m.handed) -ge 600) { $m.handed = $null } }
         $here = @($mails | Where-Object { $_.at -le $t })
         $unread = @($here | Where-Object { $null -eq $_.handed })
@@ -649,10 +712,14 @@ function HandOverTwo {
             if ($e.kind -ceq "gave-up") { [void]$gave.Add($e) }
             if ($e.kind -cne "nudge") { continue }
             [void]$nudges.Add($t)
+            [void]$marks.Add($t); [void]$marks.Add($t + 600)
             foreach ($m in $unread) { $m.handed = $t }
         }
+        # Every pass while any mail is unread and nobody is given up on, as in HandOver.
+        if ($gave.Count -eq 0 -and @($mails | Where-Object { $_.at -le $t -and $null -eq $_.handed }).Count -gt 0) { [void]$marks.Add($t) }
+        $t = Get-SimNextTick -At $t -Step 3 -Last $last -Marks $marks -Dense 15 -Stride 60
     }
-    return [pscustomobject]@{ nudges = $nudges.ToArray(); gave = $gave.ToArray() }
+    return [pscustomobject]@{ nudges = $nudges.ToArray(); gave = $gave.ToArray(); ticks = $ticks.ToArray(); last = $last }
 }
 # THE SEQUENCE THE REVIEW FOLLOWED THROUGH: six nudges for the first mail and given up; it is handed over,
 # a second arrives - and the entry was rebuilt for the second, so when the first came back unread it had a
@@ -660,8 +727,10 @@ function HandOverTwo {
 $late = HandOverTwo -Seconds 14400 -SecondAt 3102
 Check (($late.nudges -join ",") -ceq "0,600,1200,1800,2400,3000" -and (Rang 1) -eq 6) ("a mail arriving while the one given up on is handed over is not knocked for, and the first mail coming back is not either: six nudges in four hours, no more (" + ($late.nudges -join ",") + ")")
 Check ($late.gave.Count -eq 1 -and $script:ledger.ContainsKey((Sid 1)) -and $script:ledger[(Sid 1)].attempts -eq 6 -and (Get-HordeWakeEntryValue $script:ledger[(Sid 1)] "gaveUp") -eq $true -and (Get-HordeWakeEntryValue $script:ledger[(Sid 1)] "mailAt") -eq (At -60)) ("and it is given up on ONCE, its entry still the first mail's (" + $late.gave.Count + " gave-up lines)")
+Check (Test-Bracketed -Ticks $late.ticks -Events (@($late.nudges) + @($late.nudges | ForEach-Object { $_ + 600 } | Where-Object { $_ -le $late.last }) + @(3102)) -Step 3 -Last $late.last) "BOUNDARIES SAMPLED: the passes either side of each nudge, each hand-over coming back and the second mail's arrival were run"
 $early = HandOverTwo -Seconds 14400 -SecondAt 702
 Check ($early.nudges.Count -eq 6 -and $early.gave.Count -eq 1 -and $script:ledger[(Sid 1)].attempts -eq 6 -and (Get-HordeWakeEntryValue $script:ledger[(Sid 1)] "mailAt") -eq (At -60)) ("a mail arriving during a hand-over BEFORE the cap is knocked for under the same count, and the entry keeps the first mail's time: six nudges in all, given up on once (" + ($early.nudges -join ",") + "; " + $early.gave.Count + " gave-up lines)")
+Check (Test-Bracketed -Ticks $early.ticks -Events (@($early.nudges) + @($early.nudges | ForEach-Object { $_ + 600 } | Where-Object { $_ -le $early.last }) + @(702)) -Step 3 -Last $early.last) "BOUNDARIES SAMPLED: the passes either side of each nudge, each hand-over coming back and the second mail's arrival were run"
 # THE NUDGE COUNTED DURING A HAND-OVER KEEPS THE ENTRY'S MAIL: recorded under the new mail's time, the entry
 # would be the new mail's when the first came back unread with nothing handed over, and the first would
 # have a fresh budget again.
@@ -1189,9 +1258,21 @@ function Hush { param([double]$Seconds) Set-HordeMemoryWakerClock (At $Seconds);
 $before = (Rang)
 $r = Hush 100
 Check ((Rang) -eq $before -and @($r.decisions | Where-Object { $_.action -ceq "wait" -and "$($_.reason)".StartsWith("the fleet is silent: it is asked only every 300 s") }).Count -eq 3) "in a silent fleet nobody is asked before the longest step has passed since it was last asked"
-$gave = 0; for ($s = 330; $s -le 14400; $s += 3) { $gave += @((Hush $s).entries | Where-Object { $_.kind -ceq "gave-up" }).Count }
+# A pass every 3 s as in life, run on every step within 15 s of a knock and of the second five minutes
+# after it (when the next is due), and one a minute elsewhere; before the first knock, every one.
+$gave = 0; $hushTicks = New-Object System.Collections.ArrayList; $knockAt = New-Object System.Collections.ArrayList; $hushMarks = New-Object System.Collections.ArrayList
+$s = 330
+while ($null -ne $s) {
+    $was = (Rang)
+    $gave += @((Hush $s).entries | Where-Object { $_.kind -ceq "gave-up" }).Count
+    [void]$hushTicks.Add($s)
+    if ((Rang) -gt $was) { [void]$knockAt.Add($s); [void]$hushMarks.Add($s); [void]$hushMarks.Add($s + 300) }
+    if ($knockAt.Count -eq 0) { [void]$hushMarks.Add($s) }
+    $s = Get-SimNextTick -At $s -Step 3 -Last 14400 -Marks $hushMarks -Dense 15 -Stride 60
+}
 $asked = (Rang) - $before
 Check ($asked -ge 44 -and $asked -le 48 -and $gave -eq 0 -and @($script:ledger.Values | Where-Object { $_.attempts -ne 0 }).Count -eq 0) ("four hours of silence are ONE knock every five minutes for the whole fleet of three - not one for each - and not one is counted or given up on (" + $asked + " knocks)")
+Check (Test-Bracketed -Ticks $hushTicks -Events (@($knockAt) + @($knockAt | ForEach-Object { $_ + 300 } | Where-Object { $_ -le 14400 })) -Step 3 -Last 14400 -First 330) "BOUNDARIES SAMPLED: the pass before, the pass on and the pass after every knock and every five-minute mark after one were run: a knock a step early or late would be seen"
 $each = @(1, 2, 3 | ForEach-Object { (Rang $_) })
 Check ((($each | Measure-Object -Maximum).Maximum - ($each | Measure-Object -Minimum).Minimum) -le 1) ("and the probe goes round: each of the three was asked as often as the others, within one (" + ($each -join ",") + ")")
 $times = @(Get-HordeMemoryWakerNudges | Where-Object { $_.at -ge (At 330) } | ForEach-Object { $_.at } | Sort-Object)
@@ -1215,17 +1296,25 @@ Check ((Get-HordeWakeSilentProbeSeconds -Probes 9 -Settings (Get-HordeWakeSettin
 function Long {
     # The watcher's loop over three sessions that answer woken and never acknowledge mail, a pass
     # every 30 s for -Hours; returns when (s) each probe of the silent fleet was typed, the lines
-    # journaled of the silence, and what was left.
+    # journaled of the silence, and what was left. T-0607: the passes run are all of them until the first
+    # probe of the silence, and after it every one within 90 s of a probe, of anything the pass said or
+    # of the next probe's due time (the wait the setting gives, which the check above pins), and one
+    # every ten minutes between, so a probe that came early or late is still seen at its pass.
     param([double]$Hours, $Using, $AckAt = $null)
     Reset-HordeMemoryWaker
     foreach ($n in 1..3) { Set-HordeMemoryWakerSession -Id (Sid $n) -Role "orc" -UnreadCount 1 -OldestUnreadAt (At -60) }
     $ledger = @{}; $seen = $null; $silent = $false; $probes = New-Object System.Collections.ArrayList; $said = New-Object System.Collections.ArrayList; $told = New-Object System.Collections.ArrayList; $normal = 0
-    for ($t = 0; $t -le [int]($Hours * 3600); $t += 30) {
+    $last = [int]([System.Math]::Floor([int]($Hours * 3600) / 30) * 30)
+    $ticks = New-Object System.Collections.ArrayList; $typedAt = New-Object System.Collections.ArrayList
+    $marks = @(); $due = $null; $lastEvent = $null; $t = 0
+    while ($null -ne $t) {
+        [void]$ticks.Add($t)
         if ($null -ne $AckAt -and $t -eq $AckAt) { Set-HordeMemoryWakerSession -Id (Sid 2) -Role "orc" -UnreadCount 0 -LastAckedAt (At ($t - 1)) }
         Set-HordeMemoryWakerClock (At $t)
         $sent = 0; if ($null -ne $seen) { $sent = [int]$seen.probes }
         $r = Invoke-HordeWakePass -Send -Waker $memory -Now (At $t) -Settings $Using -Ledger $ledger -Silent:$silent -SilentProbes $sent -SilentProbeAt (Get-HordeWakeEntryValue $seen "probeAt")
         $typed = @($r.entries | Where-Object { $_.kind -ceq "nudge" }).Count
+        if ($typed -gt 0) { [void]$typedAt.Add($t); $lastEvent = $t }
         if ($silent) { for ($k = 0; $k -lt $typed; $k++) { [void]$probes.Add($t) } } else { $normal += $typed }
         $sil = Update-HordeWakeSilence -Seen $seen -Entries $r.entries -Acks $r.acks -Now (At $t) -Settings $Using
         $ledger = $r.ledger
@@ -1233,11 +1322,21 @@ function Long {
         if ($sil.moved) { $ledger = Set-HordeWakeLedgerProbesDue -Ledger $ledger }
         foreach ($e in @($sil.entries)) { [void]$said.Add($e.kind + "@" + $t) }
         if ($null -ne $sil.condition) { [void]$told.Add($sil.condition) }
+        $wasSilent = $silent
         $seen = $sil.seen; $silent = $sil.silent
+        if (@($sil.entries).Count -gt 0 -or $null -ne $sil.condition -or $wasSilent -ne $silent -or $sil.moved) { $lastEvent = $t }
+        if ($typed -gt 0 -and $silent) {
+            $wait = [double]$Using.silentSlowProbeSeconds
+            if ([int]$seen.probes -lt [int]$Using.maxSilentProbes) { $wait = [double](Get-HordeWakeSilentProbeSeconds -Probes ([int]$seen.probes) -Settings $Using) }
+            $due = $t + $wait
+        }
+        if (-not $silent -or $null -eq $due) { $due = $null; $lastEvent = $t }
+        $marks = @($due, $lastEvent, $AckAt)
+        $t = Get-SimNextTick -At $t -Step 30 -Last $last -Marks $marks -Dense 90 -Stride 600
     }
     $typedAll = @(Get-HordeMemoryWakerNudges).Count
     Reset-HordeMemoryWaker
-    return [pscustomobject]@{ probes = $probes.ToArray(); said = $said.ToArray(); told = $told.ToArray(); seen = $seen; normal = $normal; typed = $typedAll }
+    return [pscustomobject]@{ probes = $probes.ToArray(); said = $said.ToArray(); told = $told.ToArray(); seen = $seen; normal = $normal; typed = $typedAll; ticks = $ticks.ToArray(); typedAt = $typedAt.ToArray(); last = $last }
 }
 $day = Long -Hours 24 -Using $shippedNow
 $gaps = @(for ($i = 1; $i -lt [System.Math]::Min(12, $day.probes.Count); $i++) { $day.probes[$i] - $day.probes[$i - 1] })
@@ -1245,6 +1344,7 @@ $slowGaps = @(for ($i = 12; $i -lt $day.probes.Count; $i++) { $day.probes[$i] - 
 Check ($day.probes.Count -eq 14 -and $day.seen.probes -eq 14 -and $day.seen.silent -eq $true) ("TWENTY-FOUR HOURS of a fleet that never acknowledges mail: fourteen probes are typed in all - the twelve stretched ones and two very slow ones - not the 288 of one every five minutes (" + $day.probes.Count + ")")
 Check (($gaps -join ",") -ceq "300,600,1200,2400,3600,3600,3600,3600,3600,3600,3600") ("and the first twelve are stretched: 5, 10, 20, 40 minutes apart, then an hour (" + ($gaps -join ",") + ")")
 Check ($day.probes.Count -ge 12 -and ($day.probes[11] - $day.probes[0]) -le 30000 -and ($slowGaps -join ",") -ceq "21600,21600" -and $day.typed -eq ($day.normal + $day.probes.Count)) ("the twelfth is typed within nine hours of the first, and after it nothing but one probe every six hours (" + ($slowGaps -join ",") + "; " + $day.typed + " lines in the day)")
+Check (Test-Bracketed -Ticks $day.ticks -Events $day.typedAt -Step 30 -Last $day.last) "BOUNDARIES SAMPLED: in the twenty-four hours the pass before, the pass on and the pass after every nudge and every probe were run, so each wait is held to its second: a probe a pass early or late is seen, and a sampling too coarse to see it fails here"
 Check (@($day.said | Where-Object { $_ -clike "silent-probes-ended@*" }).Count -eq 1 -and @($day.said | Where-Object { $_ -clike "fleet-silent@*" }).Count -eq 1) ("the journal says once that the fleet was found silent and once that its probes have ended (" + ($day.said -join ",") + ")")
 # AFTER THE TWELFTH, THE WARCHIEF IS TOLD AND ONE VERY SLOW PROBE GOES ON (review of PR 234): twelve probes,
 # the notice once, then exactly one probe every six hours for two days, and an acknowledgement ends it.
@@ -1253,11 +1353,13 @@ $slow = Long -Hours 60 -Using $shippedNow -AckAt 210000
 $quiet = @($slow.probes | Where-Object { $_ -lt 210000 })
 $after = @(for ($i = 12; $i -lt $quiet.Count; $i++) { $quiet[$i] - $quiet[$i - 1] })
 Check ($quiet.Count -eq 20 -and ($after -join ",") -ceq "21600,21600,21600,21600,21600,21600,21600,21600") ("SIXTY HOURS: the twelve stretched probes, and then exactly ONE every six hours - eight in the two days after the twelfth, never two closer than that (" + $quiet.Count + " probes; after the twelfth " + ($after -join ",") + ")")
+Check (Test-Bracketed -Ticks $slow.ticks -Events (@($slow.typedAt) + @(210000)) -Step 30 -Last $slow.last) "BOUNDARIES SAMPLED: in the sixty hours the pass before, the pass on and the pass after every probe - the stretched ones and each six-hour one - and the acknowledgement were run"
 $ended = @($slow.told | Where-Object { $_.kind -ceq "silent-probes-ended" })
 Check ($ended.Count -eq 1 -and $ended[0].subject -ceq "" -and $ended[0].instance -ceq "2026-10-12T08:00:00.0000000Z" -and "$($ended[0].text)".Contains("every 6 hours") -and @($slow.said | Where-Object { $_ -clike "silent-probes-ended@*" }).Count -eq 1) ("the end of the twelve is a notice about the FLEET for the warchief, made once in the sixty hours, and journaled once (" + $ended.Count + " made)")
 Check (@($slow.said | Where-Object { $_ -ceq "fleet-moving@210000" }).Count -eq 1 -and $slow.seen.silent -eq $false -and $slow.seen.probes -eq 0 -and $null -eq (Get-HordeWakeEntryValue $slow.seen "probeAt")) ("and an acknowledgement that increased ends it as before, slow probes or not: the count and the time of the last probe start over (" + (@($slow.said | Where-Object { $_ -clike "fleet-*" }) -join ",") + ")")
 $woke = Long -Hours 14 -Using $shippedNow -AckAt 43200
 Check (@($woke.said | Where-Object { $_ -ceq "fleet-moving@43200" }).Count -eq 1 -and $woke.seen.silent -eq $false -and $woke.seen.probes -eq 0 -and $woke.typed -gt ($woke.normal - 1) -and $woke.normal -gt $day.normal) ("STOPPING LOSES NOTHING: a session that acknowledges mail at twelve hours, long after the last probe, ends the silence at that pass, the count starts over, and the other sessions are nudged again (" + ($woke.said -join ",") + ")")
+Check (Test-Bracketed -Ticks $woke.ticks -Events (@($woke.typedAt) + @(43200)) -Step 30 -Last $woke.last) "BOUNDARIES SAMPLED: in the fourteen hours the pass before, the pass on and the pass after every nudge, every probe and the acknowledgement were run"
 $few = Long -Hours 6 -Using (Get-HordeWakeSettings -Overrides @{ maxSilentProbes = 3 })
 Check ($few.probes.Count -eq 3) ("the cap is the setting: at 3, three probes in six hours (" + $few.probes.Count + ")")
 $flat = Long -Hours 2 -Using (Get-HordeWakeSettings -Overrides @{ silentProbeStretch = 1; maxSilentProbes = 1000 })
@@ -1286,6 +1388,36 @@ Check ((Rang) -eq 1) "with no time of a last probe known anywhere - a silence sa
 Reset-HordeMemoryWaker; Seat 1; Seat 2; Seat 3
 $r = Invoke-HordeWakePass -Send -Waker $memory -Now (At 0) -Settings $shippedNow -Ledger @{} -Silent -SilentProbes 11
 Check ((Rang) -eq 1) "CONTROL: told eleven, it sends the twelfth"
+# EVERY WAIT OF THE LONG RUNS, PINNED ON ITS OWN, at the second and not by walking to it (T-0607): the long
+# loops above and below visit a boundary and its neighbours, and these say what the boundary is whatever the
+# loops' step - a second short of it nobody is probed, and on it ONE session is.
+foreach ($pin in @(@(0, 300), @(1, 300), @(2, 600), @(3, 1200), @(4, 2400), @(5, 3600), @(11, 3600))) {
+    $n = $pin[0]; $w = $pin[1]
+    Reset-HordeMemoryWaker; Seat 1; Seat 2; Seat 3
+    $held = @{}; $held[(Sid 2)] = New-HordeWakeLedgerRow -Attempts 0 -LastAttemptAt (At (1 - $w)) -LastOutcome "woken" -MailAt (At -60) -ProbeAt (At (1 - $w))
+    $r = Invoke-HordeWakePass -Send -Waker $memory -Now (At 0) -Settings $shippedNow -Ledger $held -Silent -SilentProbes $n
+    $early = (Rang)
+    Reset-HordeMemoryWaker; Seat 1; Seat 2; Seat 3
+    $due = @{}; $due[(Sid 2)] = New-HordeWakeLedgerRow -Attempts 0 -LastAttemptAt (At (0 - $w)) -LastOutcome "woken" -MailAt (At -60) -ProbeAt (At (0 - $w))
+    $r = Invoke-HordeWakePass -Send -Waker $memory -Now (At 0) -Settings $shippedNow -Ledger $due -Silent -SilentProbes $n
+    Check ($early -eq 0 -and (Rang) -eq 1) ("PIN: after " + $n + " probes the wait is " + $w + " s - nobody is probed at " + ($w - 1) + " s, and one session is at " + $w)
+}
+Reset-HordeMemoryWaker
+# THE CAP OF SIX NUDGES FOR ONE MAIL AND THE BACK-OFF BEFORE IT, PINNED ON THEIR OWN: the four-hour hand-over
+# loops above reach the sixth nudge and then pass over four hours of a session given up on.
+Start-Case; Seat 1
+$script:ledger = @{ (Sid 1) = (New-HordeWakeLedgerRow -Attempts 5 -LastAttemptAt (At -299) -LastOutcome "woken" -MailAt (At -60)) }
+$r = Pass 0
+$early = (Rang)
+Start-Case; Seat 1
+$script:ledger = @{ (Sid 1) = (New-HordeWakeLedgerRow -Attempts 5 -LastAttemptAt (At -300) -LastOutcome "woken" -MailAt (At -60)) }
+$r = Pass 0
+Check ($early -eq 0 -and (Rang 1) -eq 1 -and (Kinds $r) -clike "*gave-up*" -and $script:ledger[(Sid 1)].attempts -eq 6) "PIN: with five nudges behind it a session is not nudged at 299 s and is at 300 s, and that sixth is the one it is given up on at"
+Start-Case; Seat 1
+$script:ledger = @{ (Sid 1) = (New-HordeWakeLedgerRow -Attempts 6 -LastAttemptAt (At -10) -LastOutcome "woken" -MailAt (At -60) -GaveUp $true) }
+$still = 0
+foreach ($s in @(0, 3, 590, 597, 600, 603, 3600, 7200, 14400)) { $r = Pass $s; $still += (Rang) }
+Check ($still -eq 0 -and $script:ledger.ContainsKey((Sid 1)) -and (Get-HordeWakeEntryValue $script:ledger[(Sid 1)] "gaveUp") -eq $true) "PIN: a session given up on for its mail is not nudged at any of the times the loops above revisit it, up to four hours, and is still held"
 Reset-HordeMemoryWaker
 
 Write-Host ""
