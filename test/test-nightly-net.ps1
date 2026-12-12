@@ -883,6 +883,21 @@ Write-Output ("heavy-slot: running " + $Script + " with 5 GB free, output in " +
         [System.IO.File]::WriteAllText($vStamp, "old")
         $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\nightly\pytest-wrap.ps1") -Tree $vtree -Mode nodes -NodesFile $vNodes -Venv (Join-Path $vdir "v")); $vc4 = $LASTEXITCODE
         Check ($vc4 -eq 71 -and ([System.IO.File]::ReadAllText($vStamp)) -ceq "old" -and ($o -join "`n") -like "*pip install into*failed*") ("T-0564: a changed requirements.txt runs pip in the venv; a failed install is 71 and the stamp stays stale (" + $vc4 + ")")
+        # T-0564 review follow-up: the stamp covers the requirements.txt TEXT, not only the tool list. A tree WITH a requirements.txt whose stamp
+        # matches skips pip; the same tree after requirements.txt changed, or a stamp made for no requirements at all, runs pip (stand-in fails it: 71).
+        $vtree2 = Join-Path $vdir "tree2"; [void][System.IO.Directory]::CreateDirectory($vtree2)
+        $vReq = Join-Path $vtree2 "requirements.txt"
+        function Get-VStamp { param([string]$Text) return ([System.BitConverter]::ToString($vSha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes("requirements:" + $Text + "|tools:pytest flake8"))) -replace '-', '').ToLowerInvariant() }
+        [System.IO.File]::WriteAllText($vReq, "pkg==1`n")
+        [System.IO.File]::WriteAllText($vStamp, (Get-VStamp "pkg==1`n"))
+        $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\nightly\pytest-wrap.ps1") -Tree $vtree2 -Mode nodes -NodesFile $vNodes -Venv (Join-Path $vdir "v")); $vr1 = $LASTEXITCODE
+        Check ($vr1 -eq 1 -and ($o -join "`n") -notlike "*pip install*") ("T-0564 review: a stamp made for this requirements.txt text skips pip (exit " + $vr1 + ")")
+        [System.IO.File]::WriteAllText($vReq, "pkg==2`n")
+        $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\nightly\pytest-wrap.ps1") -Tree $vtree2 -Mode nodes -NodesFile $vNodes -Venv (Join-Path $vdir "v")); $vr2 = $LASTEXITCODE
+        Check ($vr2 -eq 71 -and ($o -join "`n") -like "*pip install into*failed*") ("T-0564 review: a changed requirements.txt text invalidates the stamp and runs pip (exit " + $vr2 + ")")
+        [System.IO.File]::WriteAllText($vStamp, $vWant)
+        $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\nightly\pytest-wrap.ps1") -Tree $vtree2 -Mode nodes -NodesFile $vNodes -Venv (Join-Path $vdir "v")); $vr3 = $LASTEXITCODE
+        Check ($vr3 -eq 71 -and ($o -join "`n") -like "*pip install into*failed*") ("T-0564 review: a stamp made for NO requirements does not vouch for a tree that has some (exit " + $vr3 + ")")
         # no venv yet: it is made by the PATH python (the fake makes nothing), so no python.exe appears: 71, never green
         $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\nightly\pytest-wrap.ps1") -Tree $vtree -Mode nodes -NodesFile $vNodes -Venv (Join-Path $vdir "nov")); $vc5 = $LASTEXITCODE
         $vcalls = @($(if (Test-Path -LiteralPath $argLog) { Get-Content -LiteralPath $argLog } else { @() }))
