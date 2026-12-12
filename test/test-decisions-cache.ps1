@@ -1,0 +1,178 @@
+# DOES THE DECISIONS LIST READ AND CHECK ONLY WHAT CHANGED, AND NEVER MISS A CHANGE?
+#
+# T-0606. Every decisions operation folds the whole store again: it read every record file and checked
+# every record against its schemas, so a run of n operations cost n squared checks (test-decisions-change:
+# 133,627 Test-HordeSchema calls and 41,659 record reads, 583 s on PowerShell 5.1 and 241 s on 7). The
+# fix is a per-process cache of parsed, checked records, keyed by a file's name, size and write time.
+# This suite attacks both halves of that promise:
+#   - SPEED: a second read with nothing changed re-reads no file and re-checks no record (counted
+#     through two stand-ins, Test-HordeSchema and Read-HordeDecisionRecordFile);
+#   - NEVER STALE: a record changed (to another size, and to the same size straight away), added by
+#     another writer or deleted is seen by the very next read in the same process, and what the cache
+#     returns equals what a cold read of the same files returns.
+#
+# EVERY STORE IS A FOLDER THIS SUITE MADE under %TEMP% and removes (CONTRIBUTING 9).
+
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$root = Split-Path -Parent $here
+. (Join-Path $root "test\lib\Suite.ps1")
+trap { Register-HordeSuiteError $_; continue }
+Set-StrictMode -Version Latest
+. (Join-Path $root "decisions\Operations.ps1")
+
+$defs = Get-HordeDecisionDefinitions
+$script:work = Join-Path $env:TEMP ("horde-decisions-cache-test-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $script:work | Out-Null
+$script:n = 0
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+
+# THE SEAM: two stand-ins that count and pass on. Defined after the dot-sourcing, in the scope the
+# module's functions are called from, so they are the ones called. A call to either is a re-check or a
+# re-read; the real function does the work.
+$script:schemaCalls = 0
+$script:fileReads = 0
+$realSchema = (Get-Command -Name Test-HordeSchema -CommandType Function).ScriptBlock
+$realRead = (Get-Command -Name Read-HordeDecisionRecordFile -CommandType Function).ScriptBlock
+function Test-HordeSchema {
+    param($Value, $Schema, [string]$Path = '$', $Root = $null, [string[]]$RefsHere = @())
+    $script:schemaCalls++
+    & $realSchema @PSBoundParameters
+}
+function Read-HordeDecisionRecordFile {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $script:fileReads++
+    & $realRead @PSBoundParameters
+}
+function Reset-Counts { $script:schemaCalls = 0; $script:fileReads = 0 }
+
+function New-TestStore { $script:n++; return (Join-Path $script:work ("home-" + $script:n + "\store\decisions")) }
+function Add-Q {
+    param([string]$Store, [string]$Title)
+    $q = @{ title = $Title; kind = "yes-no"; whatItIs = "The app has no closing sound today."; group = "voice"; askedBy = "orc-b"; waiting = @("orc-b") }
+    return (Invoke-HordeDecision -Operation "add" -Request @{ id = [guid]::NewGuid().ToString("N"); actor = "warchief"; question = $q } -Root $Store)
+}
+function Get-Titles {
+    param([string]$Store)
+    $st = Read-HordeDecisionState -Root $Store -Definitions $defs
+    if ($st.state -cne "ok") { return ("state " + $st.state) }
+    return (@($st.list.questions.Values | ForEach-Object { $_["title"] }) -join "|")
+}
+function Get-Unreadable {
+    param([string]$Store)
+    $st = Read-HordeDecisionState -Root $Store -Definitions $defs
+    return (@($st.list.unreadable | ForEach-Object { "" + $_.sequence }) -join ",")
+}
+function Get-ListJson {
+    # The list as an operation hands it out, at a fixed moment, so two reads of equal files are equal text.
+    param([string]$Store)
+    $a = Invoke-HordeDecision -Operation "list" -Request @{ state = "all" } -Root $Store -Now ([datetime]"2026-12-01T12:00:00Z")
+    return (ConvertTo-Json -InputObject $a.value -Depth 30 -Compress)
+}
+function Edit-Record {
+    # Rewrite one record file in place, as a person or a crash would: -From becomes -To in its text.
+    param([string]$Store, [int]$Sequence, [string]$From, [string]$To)
+    $p = Join-Path $Store ($Sequence.ToString("D10") + ".json")
+    $t = [System.IO.File]::ReadAllText($p, $utf8)
+    if (-not $t.Contains($From)) { throw ("record " + $Sequence + " does not hold '" + $From + "'") }
+    [System.IO.File]::WriteAllText($p, $t.Replace($From, $To), $utf8)
+}
+
+try {
+
+Write-Host ""
+Write-Host "--- a store of three questions, and the stand-ins that count ---" -ForegroundColor Cyan
+$a = New-TestStore
+$null = Add-Q $a "alpha question about sound"
+$null = Add-Q $a "bravo question about sound"
+$null = Add-Q $a "charlie question about sound"
+Check ((Get-Titles $a) -ceq "alpha question about sound|bravo question about sound|charlie question about sound") "three questions were added and read back in order"
+# CONTROL: a store this process has never read is read whole, and the stand-ins see it. Without this the
+# zero below could mean the stand-ins count nothing.
+$cold = New-TestStore
+New-Item -ItemType Directory -Path $cold -Force | Out-Null
+foreach ($f in @(Get-ChildItem -LiteralPath $a -File -Filter "*.json")) { Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $cold $f.Name) }
+Reset-Counts
+$null = Read-HordeDecisionState -Root $cold -Definitions $defs
+Check ($script:fileReads -eq 3) ("CONTROL: a copy of the store, never read before, is read file by file (" + $script:fileReads + " reads)")
+Check ($script:schemaCalls -ge 3) ("CONTROL: and each record is checked against its schemas (" + $script:schemaCalls + " calls)")
+
+Write-Host ""
+Write-Host "--- nothing changed: nothing is read again, nothing is checked again ---" -ForegroundColor Cyan
+$null = Read-HordeDecisionState -Root $a -Definitions $defs
+Start-Sleep -Milliseconds 300
+Reset-Counts
+$again = Get-Titles $a
+Check ($again -ceq "alpha question about sound|bravo question about sound|charlie question about sound") "a second read gives the same list"
+Check ($script:schemaCalls -eq 0) ("and checks no record against a schema again (" + $script:schemaCalls + " calls)")
+Check ($script:fileReads -eq 0) ("and reads no record file again (" + $script:fileReads + " reads)")
+
+Write-Host ""
+Write-Host "--- a record that is changed is seen by the next read ---" -ForegroundColor Cyan
+Edit-Record $a 2 "bravo question about sound" "bravo question about sound, longer now"
+Reset-Counts
+Check ((Get-Titles $a) -ceq "alpha question about sound|bravo question about sound, longer now|charlie question about sound") "a record rewritten to another size is read as it now is"
+Check ($script:fileReads -eq 1) ("and only that record was read again (" + $script:fileReads + " reads)")
+# The same size, at once: size and write time can agree with the old file's when the clock has not moved
+# between two writes. A cache that trusted them would call the old record current.
+$null = Get-Titles $a
+Edit-Record $a 3 "charlie" "chuckle"
+Check ((Get-Titles $a) -ceq "alpha question about sound|bravo question about sound, longer now|chuckle question about sound") "a record rewritten to the SAME size straight after it was read is read as it now is"
+Edit-Record $a 1 "alpha question" "omega question"
+Check ((Get-Titles $a) -ceq "omega question about sound|bravo question about sound, longer now|chuckle question about sound") "and so is a second one, rewritten to the same size straight after that read"
+# A record damaged in place becomes damaged in the list, not kept as the good one it was.
+$null = Get-Titles $a
+[System.IO.File]::WriteAllText((Join-Path $a "0000000003.json"), "", $utf8)
+Check ((Get-Unreadable $a) -ceq "3") "a record emptied after it was read is unreadable in the next list"
+
+Write-Host ""
+Write-Host "--- a record another writer adds is seen by the next read ---" -ForegroundColor Cyan
+$b = New-TestStore
+New-Item -ItemType Directory -Path $b -Force | Out-Null
+foreach ($f in @(Get-ChildItem -LiteralPath $a -File -Filter "*.json")) { Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $b $f.Name) }
+# Record 3 is damaged in both; a fourth is made in b alone, then handed to a as a file, the way a second
+# process would have put it there.
+$null = Add-Q $b "delta question about sound"
+$null = Get-Titles $a
+Copy-Item -LiteralPath (Join-Path $b "0000000004.json") -Destination (Join-Path $a "0000000004.json")
+Reset-Counts
+Check ((Get-Titles $a) -ceq "omega question about sound|bravo question about sound, longer now|delta question about sound") "a record added by another writer is in the next list"
+Check ($script:fileReads -le 2) ("and the records read again are the new one and, at most, the damaged one (" + $script:fileReads + " reads)")
+# Our own write, through the module: the next read has it, and the one after reads nothing.
+$null = Add-Q $a "echo question about sound"
+Check ((Get-Titles $a) -ceq "omega question about sound|bravo question about sound, longer now|delta question about sound|echo question about sound") "a record this process wrote itself is in the next list"
+
+Write-Host ""
+Write-Host "--- a record that is deleted is gone from the next read ---" -ForegroundColor Cyan
+$null = Get-Titles $a
+Remove-Item -LiteralPath (Join-Path $a "0000000005.json") -Force
+Check ((Get-Titles $a) -ceq "omega question about sound|bravo question about sound, longer now|delta question about sound") "the last record deleted is gone from the list"
+$null = Get-Titles $a
+Remove-Item -LiteralPath (Join-Path $a "0000000002.json") -Force
+Check ((Get-Titles $a) -ceq "omega question about sound|delta question about sound") "a record deleted from the middle is gone from the list"
+Check ((Get-Unreadable $a) -ceq "2,3") "and its place, and the damaged one's, are named as unreadable"
+
+Write-Host ""
+Write-Host "--- what the cache hands out is what a cold read hands out ---" -ForegroundColor Cyan
+$null = Get-ListJson $a
+$warm = Get-ListJson $a
+$twin = New-TestStore
+New-Item -ItemType Directory -Path $twin -Force | Out-Null
+foreach ($f in @(Get-ChildItem -LiteralPath $a -File -Filter "*.json")) { Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $twin $f.Name) }
+$coldJson = Get-ListJson $twin
+Check ($warm.Length -gt 200) ("CONTROL: the list is long enough to mean something (" + $warm.Length + " characters)")
+Check ($warm -ceq $coldJson) "the list from a store read before equals the list from a copy of its files read for the first time"
+# NO CALLER CHANGES A RECORD, so the cache may hand out the parsed record itself: the fold copies what it
+# keeps (ConvertTo-HordeDecisionFields) and writes nothing into a record's data. Held here, so that a
+# change which made the fold keep a reference into a record fails.
+$loaded = Get-HordeDecisionRecords -Root $a
+$before = ConvertTo-Json -InputObject @($loaded.records | ForEach-Object { $_.data }) -Depth 30 -Compress
+$null = ConvertTo-HordeDecisionState -Records $loaded.records -Definitions $defs
+$after = ConvertTo-Json -InputObject @($loaded.records | ForEach-Object { $_.data }) -Depth 30 -Compress
+Check ($before -ceq $after) "folding the records into a list writes nothing into a record's data"
+
+} finally {
+    if ((Split-Path -Leaf $script:work) -match '\Ahorde-decisions-cache-test-[0-9a-f]{32}\z' -and (Test-Path -LiteralPath $script:work)) { Remove-Item -LiteralPath $script:work -Recurse -Force }
+}
+Check (-not (Test-Path -LiteralPath $script:work)) "the suite's temp folder is removed"
+
+Complete-HordeSuite -Success "the decisions list reads and checks only what changed, and sees every change at once"
