@@ -36,8 +36,8 @@
            Find = 'if (!out.save && Object.keys(out.sources).length > 0) throw'
            Replace = 'if (false) throw' }
         @{ Name = "sessions-source-taken"
-           Find = '''--thrall-card'': ''thrallCard'' };'
-           Replace = '''--thrall-card'': ''thrallCard'', ''--registry'': ''registry'' };' }
+           Find = '''--decisions'': ''decisions'' };'
+           Replace = '''--decisions'': ''decisions'', ''--registry'': ''registry'' };' }
         @{ Name = "failed-run-moves-last-ok"
            Find = 'state.files = { ...state.files, lastRunAt: start, lastResult: ''failed'','
            Replace = 'state.files = { lastOkAt: now(), lastRunAt: start, lastResult: ''failed'',' }

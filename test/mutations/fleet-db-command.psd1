@@ -33,8 +33,8 @@
            Find = '"Registry", "Decisions", "Lots", "DryRun")'
            Replace = '"Registry", "Decisions", "DryRun")' }
         @{ Name = "import-thrall-card-not-passed"
-           Find = '"--thrall-card" = $ThrallCard;'
-           Replace = '"--thrall-card" = $null;' }
+           Find = '"--thrall-card" = $ThrallCard; "--registry"'
+           Replace = '"--thrall-card" = $null; "--registry"' }
         @{ Name = "failure-exit-0"
            Find = 'if ($LASTEXITCODE -ne 0) { throw'
            Replace = 'if ($false) { throw' }
