@@ -36,8 +36,20 @@
            Find = 'if (!out.save && Object.keys(out.sources).length > 0) throw'
            Replace = 'if (false) throw' }
         @{ Name = "sessions-source-taken"
-           Find = '''--thrall-card'': ''thrallCard'' };'
-           Replace = '''--thrall-card'': ''thrallCard'', ''--registry'': ''registry'' };' }
+           Find = '''--decisions'': ''decisions'' };'
+           Replace = '''--decisions'': ''decisions'', ''--registry'': ''registry'' };' }
+        @{ Name = "refused-line-source-inverted"
+           Find = "u.source === 'decisions' && u.reason.startsWith(REFUSED)"
+           Replace = "u.source !== 'decisions' && u.reason.startsWith(REFUSED)" }
+        @{ Name = "refused-line-never"
+           Find = "u.source === 'decisions' && u.reason.startsWith(REFUSED)"
+           Replace = "false" }
+        @{ Name = "refused-line-reason-not-sliced"
+           Find = "u.reason.slice(REFUSED.length)"
+           Replace = "u.reason" }
+        @{ Name = "refused-prefix-changed"
+           Find = "const REFUSED = 'source refused, nothing imported from it: ';"
+           Replace = "const REFUSED = 'source refused: ';" }
         @{ Name = "failed-run-moves-last-ok"
            Find = 'state.files = { ...state.files, lastRunAt: start, lastResult: ''failed'','
            Replace = 'state.files = { lastOkAt: now(), lastRunAt: start, lastResult: ''failed'',' }

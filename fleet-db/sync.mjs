@@ -1,8 +1,8 @@
-// `horde db sync` (T-0389, piece 1 of T-0299): keeps task_event, changelog_entry, orc and orc_status current from the
-// fleet's files, from ONE scheduled task that ticks every minute (fleet-db/register-sync.ps1). Node side; the
+// `horde db sync` (T-0389, piece 1 of T-0299): keeps task_event, changelog_entry, orc, orc_status and (T-0610) the decisions
+// tables (question and its side tables) current from the fleet's files, from ONE scheduled task that ticks every minute (fleet-db/register-sync.ps1). Node side; the
 // PowerShell side (fleet-db/Sync.ps1) holds the lock, the time limit, the priority and the run log.
 //   node cli.mjs sync [--force] [--snapshot f | --snapshot-error text]
-//   node cli.mjs sync --save [--ledger f] [--pr-cache f] [--changelog f] [--cards dir] [--thrall-card f]   (saves, then syncs)
+//   node cli.mjs sync --save [--ledger f] [--pr-cache f] [--changelog f] [--cards dir] [--thrall-card f] [--decisions dir]   (saves, then syncs)
 //   node cli.mjs sync --note-timeout <ms>      (records that the PowerShell side killed a run; opens no database)
 // --snapshot is the sessions step's input: a JSON file the port side wrote this tick (fleet/SessionSnapshot.ps1, shape in
 // sessions.mjs). --snapshot-error says why there is none (the producer failed or timed out), so the step records a failure
@@ -11,9 +11,17 @@
 // EXIT CODES: 0 done or nothing due, 1 refused or failed, 2 no home.
 //
 // THE SOURCES ARE NEVER DEFAULTED (the importer's rule): they are read from HORDE_HOME\settings\fleet-db-sync.json,
-// written only by --save, every path absolute. No settings file is a refusal that names the --save form. The
-// sync takes no registry, decisions or lots source: the sessions step is fed by a snapshot (below), and decisions are
-// written live by publish.
+// written only by --save, every path absolute. No settings file is a refusal that names the --save form.
+// The six sources: the ledger, the PR cache, the changelog, the status cards, the Thrall card and the DECISIONS STORE folder
+// (T-0610; `horde decisions add` writes questions there, and publish refuses a question fleet.db has not seen, so the sync
+// brings the store in). The registry is not a source: the sessions step is fed by a snapshot (below). Parking lots are not
+// synced yet; `horde db import -Lots` still loads them by hand. Saving REPLACES the whole settings file with only the sources
+// given, so every -Save names all of them, -Decisions included.
+// A saved source path that does not exist fails the files step (as for every source, the ledger and changelog with it), so
+// -Decisions is saved only once <home>\store\decisions exists (the first `horde decisions add` makes it).
+// A decisions store the importer refuses whole (a gap in its sequence, a stray .json, a bad schemaVersion) exits 0 there with
+// one unlink line; the sync line repeats it as "decisions source refused: <why>" so a refused store is never silent. The
+// run is still ok for the state file (db status stays green); the refusal shows in the sync line and the run log only.
 //
 // WHAT RUNS: the existing importFleet, unchanged in meaning (one inWrite transaction, idempotent), so a run that is
 // killed part way leaves the database as it was. Rows stay backfill 1: they come from files, and the content hash
@@ -37,11 +45,13 @@ import { runSessionsStep } from './sessions.mjs';
 export const SETTINGS_SCHEMA = 1;
 export const STATE_SCHEMA = 1;
 export const FILES_EVERY_MS = 5 * 60 * 1000;
-export const SAVE_FORM = 'horde db sync -Save -Ledger <tasks.jsonl> -PrCache <pr-cache.json> -Changelog <changelog.jsonl> -Cards <orcs folder> -ThrallCard <status.txt>';
+export const SAVE_FORM = 'horde db sync -Save -Ledger <tasks.jsonl> -PrCache <pr-cache.json> -Changelog <changelog.jsonl> -Cards <orcs folder> -ThrallCard <status.txt> -Decisions <store\\decisions folder>';
 
 // importFleet's source names, and the flag of each.
-const SOURCE_FLAGS = { '--ledger': 'ledger', '--pr-cache': 'prCache', '--changelog': 'changelog', '--cards': 'cards', '--thrall-card': 'thrallCard' };
+const SOURCE_FLAGS = { '--ledger': 'ledger', '--pr-cache': 'prCache', '--changelog': 'changelog', '--cards': 'cards', '--thrall-card': 'thrallCard', '--decisions': 'decisions' };
 export const SOURCE_KEYS = Object.values(SOURCE_FLAGS);
+// The importer's own words for a decisions source it refused whole (import.mjs readDecisions).
+const REFUSED = 'source refused, nothing imported from it: ';
 
 // A drive or UNC path on Windows (a path with no drive depends on the current drive), else any absolute path.
 const rooted = (p) => (process.platform === 'win32' ? /^([A-Za-z]:[\\/]|\\\\[^\\/])/.test(p) : path.isAbsolute(p));
@@ -236,6 +246,10 @@ export function syncMain(argv, env = process.env, out = (s) => process.stdout.wr
           try { report = importFleet(db, sources); } finally { db.close(); }
           state.files = { lastOkAt: now(), lastRunAt: start, lastResult: 'ok', lastMs: now() - start };
           parts.push('files ran, ' + addedSummary(report) + (report.unlinked.length > 0 ? ', ' + report.unlinked.reduce((n, u) => n + u.count, 0) + ' lines or cards not linked' : ''));
+          // The importer refuses a bad decisions store whole and still exits 0; say why on this line, every run it happens.
+          for (const u of report.unlinked) {
+            if (u.source === 'decisions' && u.reason.startsWith(REFUSED)) parts.push('decisions source refused: ' + u.reason.slice(REFUSED.length));
+          }
         } catch (e) {
           // A failed run is recorded; lastOkAt stays, so the next tick retries.
           state.files = { ...state.files, lastRunAt: start, lastResult: 'failed', lastMs: now() - start };
