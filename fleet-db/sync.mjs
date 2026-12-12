@@ -1,8 +1,8 @@
-// `horde db sync` (T-0389, piece 1 of T-0299): keeps task_event, changelog_entry, orc and orc_status current from the
-// fleet's files, from ONE scheduled task that ticks every minute (fleet-db/register-sync.ps1). Node side; the
+// `horde db sync` (T-0389, piece 1 of T-0299): keeps task_event, changelog_entry, orc, orc_status and (T-0610) the decisions
+// tables (question and its side tables) current from the fleet's files, from ONE scheduled task that ticks every minute (fleet-db/register-sync.ps1). Node side; the
 // PowerShell side (fleet-db/Sync.ps1) holds the lock, the time limit, the priority and the run log.
 //   node cli.mjs sync [--force] [--snapshot f | --snapshot-error text]
-//   node cli.mjs sync --save [--ledger f] [--pr-cache f] [--changelog f] [--cards dir] [--thrall-card f]   (saves, then syncs)
+//   node cli.mjs sync --save [--ledger f] [--pr-cache f] [--changelog f] [--cards dir] [--thrall-card f] [--decisions dir]   (saves, then syncs)
 //   node cli.mjs sync --note-timeout <ms>      (records that the PowerShell side killed a run; opens no database)
 // --snapshot is the sessions step's input: a JSON file the port side wrote this tick (fleet/SessionSnapshot.ps1, shape in
 // sessions.mjs). --snapshot-error says why there is none (the producer failed or timed out), so the step records a failure
@@ -17,8 +17,11 @@
 // brings the store in). The registry is not a source: the sessions step is fed by a snapshot (below). Parking lots are not
 // synced yet; `horde db import -Lots` still loads them by hand. Saving REPLACES the whole settings file with only the sources
 // given, so every -Save names all of them, -Decisions included.
+// A saved source path that does not exist fails the files step (as for every source, the ledger and changelog with it), so
+// -Decisions is saved only once <home>\store\decisions exists (the first `horde decisions add` makes it).
 // A decisions store the importer refuses whole (a gap in its sequence, a stray .json, a bad schemaVersion) exits 0 there with
-// one unlink line; the sync line repeats it as "decisions source refused: <why>" so a refused store is never silent.
+// one unlink line; the sync line repeats it as "decisions source refused: <why>" so a refused store is never silent. The
+// run is still ok for the state file (db status stays green); the refusal shows in the sync line and the run log only.
 //
 // WHAT RUNS: the existing importFleet, unchanged in meaning (one inWrite transaction, idempotent), so a run that is
 // killed part way leaves the database as it was. Rows stay backfill 1: they come from files, and the content hash
