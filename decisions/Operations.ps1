@@ -586,19 +586,22 @@ function Read-HordeDecisionState {
     # is the store's own (ok, absent or unknown); busy is the first record another process still holds
     # open, or $null.
     #
-    # KNOWN COST, LEFT AS IT IS ON PURPOSE. Every operation reads and checks every record again.
-    # Measured 2026-10-06 on a throttled machine, 81 records: reading and parsing the files 130 ms,
-    # checking each against its schemas 1128 ms, checking the list result of 81 questions 1292 ms;
-    # 3.4 s for one list, about 40 ms a record, nearly all of it schema checking and almost none of
-    # it the disk. Nothing is cached on disk, because a cache is a second copy of the truth, and the
-    # store is the only one. A caller that stays alive (a window) can keep the list it has in memory
-    # and fold in only the records it has not seen: the records never change, and their order is
-    # their names.
+    # THE COST, AND WHAT WAS DONE ABOUT IT (T-0606). Every operation used to read and check every
+    # record again. Measured 2026-10-06 on a throttled machine, 81 records: reading and parsing the
+    # files 130 ms, checking each against its schemas 1128 ms, checking the list result of 81 questions
+    # 1292 ms; 3.4 s for one list, about 40 ms a record, nearly all of it schema checking and almost
+    # none of it the disk; test/test-decisions-change made 133,627 checks and 41,659 reads (583 s on
+    # PowerShell 5.1). Nothing is cached on disk, because a cache is a second copy of the truth, and
+    # the store is the only one. What is kept is in memory, per process, and only what the store
+    # already holds: the parsed record, believed while its file looks as it did (decisions/Store.ps1),
+    # and what the rules found of it (Get-HordeDecisionRecordFindings). The list is still folded fresh
+    # from the records every time. NOT DONE: the result's own schema check (Complete-HordeDecisionAnswer)
+    # is still made on every answer, and is per answer, not per record.
     param([string]$Root, $Definitions)
     $loaded = Get-HordeDecisionRecords -Root $Root
     if ($loaded.state -ceq "unknown") { return [pscustomobject]@{ state = "unknown"; reason = $loaded.reason; busy = $null; list = $null } }
     $busy = @($loaded.records | Where-Object { $_.kind -ceq "busy" }) | Select-Object -First 1
-    $list = ConvertTo-HordeDecisionState -Records $loaded.records -Definitions $Definitions
+    $list = ConvertTo-HordeDecisionState -Records $loaded.records -Definitions $Definitions -Remember
     foreach ($stray in @($loaded.strays)) { [void]$list.strays.Add($stray) }
     return [pscustomobject]@{ state = $loaded.state; reason = $loaded.reason; busy = $busy; list = $list }
 }

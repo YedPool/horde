@@ -111,7 +111,7 @@ $script:HordeOrcThrallLetter = "M"
 # loss is another writer's record landing first, so 50 is fifty writes in the moment of one command.
 $script:HordeOrcRaceTries = 50
 # The cache of the open questions by lane, keyed on what the decisions store folder looks like: the
-# list costs seconds to work out (decisions/Operations.ps1, KNOWN COST) and the cards channel asks
+# list costs seconds to work out (decisions/Operations.ps1, Read-HordeDecisionState) and the cards channel asks
 # every 30 seconds. Any new record changes the key.
 $script:HordeOrcQuestionCache = @{ key = ""; value = $null }
 # The same for the progress log, keyed on its length and last write and the area map's.
