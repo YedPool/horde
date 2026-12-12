@@ -22,6 +22,8 @@ $script:HordePublishTopFields = @("items")
 $script:HordePublishWhoNames = '\A(orc|orcid|orc_id|letter|lane|session|sessionid|session_id|by|from|sender|author|thrall|label)\z'
 $script:HordePublishItemFields = @("questionNumber", "text", "recommendation", "importance", "blocks")
 $script:HordePublishMaxText = 400
+# The fleet-db script publish runs to bring the decisions store into fleet.db; a suite names another to make it fail.
+$script:HordePublishImportScript = "cli.mjs"
 
 function Get-HordePublishFieldShown {
     # A field name as a refusal may repeat it: only a plain short word. Anything else (a name is text somebody
@@ -135,7 +137,8 @@ function Invoke-HordeDecisionNode {
     # never made in a default folder. The streams are read through the process API (CONTRIBUTING 12).
     # -FleetHome: a caller that holds its own home (the relay's decisions channel, which reads the lists for the
     # phone) names it and the home is not asked for; the command line leaves it out, as before.
-    param([Parameter(Mandatory = $true)][string[]]$NodeArgs, [string]$FleetHome = "")
+    # -Script: which fleet-db script to run (decisions-cli.mjs; cli.mjs for the store import below).
+    param([Parameter(Mandatory = $true)][string[]]$NodeArgs, [string]$FleetHome = "", [string]$Script = "decisions-cli.mjs")
     $root = Split-Path -Parent $PSScriptRoot
     $hordeHome = $FleetHome
     if ($hordeHome.Trim() -eq "") {
@@ -153,7 +156,7 @@ function Invoke-HordeDecisionNode {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $node.Source
     $quoted = @($NodeArgs | ForEach-Object { '"' + $_ + '"' })
-    $psi.Arguments = '"' + (Join-Path $root "fleet-db\decisions-cli.mjs") + '" ' + ($quoted -join " ")
+    $psi.Arguments = '"' + (Join-Path $root ("fleet-db\" + $Script)) + '" ' + ($quoted -join " ")
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
@@ -202,6 +205,22 @@ function Invoke-HordeDecisionPublishVerb {
     try {
         [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding($false)))
         $r = Invoke-HordeDecisionNode -NodeArgs @("publish", $tmp)
+        # T-0601: add and show read the store (<home>\store\decisions); the question numbers publish links to are fleet.db's
+        # question table in the SAME home, which only `db import` fills (U, 2026-12-11: question 83 added, shown, then
+        # refused). A number fleet.db lacks is therefore brought over from that store by the importer (idempotent: a
+        # second import adds 0 rows), and the publish is tried once more. The folder is the one add and show read.
+        if ($r.code -ne 0 -and $r.err -match 'names question \d+, which is not in the decisions store' -and (Test-Path -LiteralPath (Get-HordeDecisionStoreRoot) -PathType Container)) {
+            # Exactly one import and one retry. What the importer says is carried, never hidden behind the first
+            # refusal: a store with a gap makes it exit 0 with "source refused", and the question IS in the store
+            # (review of PR 544), so repeating "not in the decisions store" would be false.
+            $missing = [regex]::Match($r.err, 'names question (\d+), which is not')
+            $lead = "question " + $missing.Groups[1].Value + " could not be brought into fleet.db: "
+            $imp = Invoke-HordeDecisionNode -NodeArgs @("import", "--decisions", (Get-HordeDecisionStoreRoot)) -Script $script:HordePublishImportScript
+            if ($imp.code -ne 0) { return [pscustomobject]@{ lines = @(); failure = ($lead + "the import of the decisions store failed: " + $(if ($imp.err -ne "") { $imp.err } else { "exit code " + $imp.code })) } }
+            $r = Invoke-HordeDecisionNode -NodeArgs @("publish", $tmp)
+            $refused = @(@(($imp.out + "`n" + $imp.err) -split "\r?\n") | Where-Object { $_ -match 'source refused' }) | Select-Object -First 1
+            if ($r.code -ne 0 -and $null -ne $refused -and $r.err -match 'which is not in the decisions store') { return [pscustomobject]@{ lines = @(); failure = ($lead + ("" + $refused).Trim()) } }
+        }
     } finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force } }
     if ($r.code -ne 0) { return [pscustomobject]@{ lines = @(); failure = $(if ($r.err -ne "") { $r.err } else { "horde decisions publish stopped with exit code " + $r.code }) } }
     return [pscustomobject]@{ lines = @($r.out); failure = "" }

@@ -190,6 +190,54 @@ try {
     Check ($rr.code -eq 0 -or ($rr.code -ne 0 -and $before.out -ceq $after.out)) ("the real command line either publishes as the proven session or refuses and changes nothing (exit " + $rr.code + ")")
     $rm = Invoke-HordeCliProcess -Root $root -HordeArgs @("decisions", "publish", "-File", $fp) -Env @{ HORDE_HOME = ""; USERPROFILE = $fakeProfile } -Shell $shell
     Check ($rm.code -ne 0) "with HORDE_HOME unset the real command line publishes nothing"
+
+    # T-0601: a question `decisions add` wrote to the store is a question publish must accept. add and show read
+    # <home>\store\decisions; publish checks fleet.db's question table in the SAME home, which only `db import`
+    # fills. U's report (2026-12-11): add made question 83, show found it, publish refused it as not in the store.
+    Write-Host ""
+    Write-Host "=== a question added to the store is accepted by publish (T-0601) ===" -ForegroundColor Cyan
+    $senderG = { [pscustomobject]@{ ok = $true; reason = ""; label = "G"; sessionId = "22222222-2222-4222-8222-222222222222" } }
+    $qFile = Write-List -Name "t0601-question.json" -Text '{"title":"Is the publish store the add store?","kind":"yes-no","whatItIs":"A question made by add.","group":"t0601","askedBy":"orc-g"}'
+    $addR = Invoke-HordeDecisionCommand -Verb add -Given @{ File = $qFile }
+    Check ($addR.failure -eq "" -and @($addR.lines).Count -gt 0) ("CONTROL: add put a question in the store (" + (@($addR.lines) -join "|") + $addR.failure + ")")
+    $showR = Invoke-HordeDecisionCommand -Verb show -Given @{ Number = 1 }
+    Check ($showR.failure -eq "" -and (@($showR.lines) -join "|") -like "*Is the publish store the add store?*") ("CONTROL: show finds question 1 (" + $showR.failure + ")")
+    $storeFiles = @(Get-ChildItem -LiteralPath (Get-HordeDecisionStoreRoot) -File | ForEach-Object { $_.Name })
+    $acc = Publish-List '{"items":[{"questionNumber":1,"text":"Is the publish store the add store?"}]}' $senderG
+    Check ($acc.threw -eq "" -and $acc.failure -eq "" -and @($acc.lines).Count -eq 1 -and $acc.lines[0] -cmatch '\Apublished 1 item') ("publish accepts a question that add made and show finds (" + (@($acc.lines) -join "|") + $acc.threw + $acc.failure + ")")
+    $accLive = Get-PublishedJson -Orc "G"
+    Check (@($accLive.lists).Count -eq 1 -and $accLive.lists[0].items[0].questionNumber -eq 1) "and G's live list names question 1"
+    $gone = Publish-List '{"items":[{"questionNumber":4242,"text":"never asked"}]}' $senderG
+    Check ($gone.failure -ceq "refused: item 1 names question 4242, which is not in the decisions store") ("CONTROL: a number the store never held is still refused (" + $gone.failure + ")")
+    $storeAfter = @(Get-ChildItem -LiteralPath (Get-HordeDecisionStoreRoot) -File | ForEach-Object { $_.Name })
+    Check (($storeFiles -join ",") -ceq ($storeAfter -join ",")) "publishing wrote nothing to the decisions store"
+
+    # T-0601 follow-up (review of PR 544): when the store could not be brought into fleet.db the refusal must say so
+    # and carry the importer's own words, never repeat "not in the decisions store" for a question that IS in it.
+    Write-Host ""
+    Write-Host "=== a store that cannot be brought over says so (T-0601 follow-up) ===" -ForegroundColor Cyan
+    $storeNow = { @(Get-ChildItem -LiteralPath (Get-HordeDecisionStoreRoot) -File | ForEach-Object { $_.Name }) }
+    $q2File = Write-List -Name "t0601-q2.json" -Text '{"title":"Is the second question stored?","kind":"yes-no","whatItIs":"Another one.","group":"t0601","askedBy":"orc-g"}'
+    $before2 = & $storeNow
+    $add2 = Invoke-HordeDecisionCommand -Verb add -Given @{ File = $q2File }
+    $after2 = & $storeNow
+    $q2Files = @($after2 | Where-Object { $before2 -cnotcontains $_ })
+    Check ($add2.failure -eq "" -and $q2Files.Count -ge 1) ("CONTROL: question 2 was added to the store (" + $q2Files.Count + " new file(s))")
+    # (b) the importer fails hard: the seam is the fleet-db script publish starts for the import.
+    $script:HordePublishImportScript = "no-such-importer.mjs"
+    try { $hard = Publish-List '{"items":[{"questionNumber":2,"text":"Second question?"}]}' $senderG } finally { $script:HordePublishImportScript = "cli.mjs" }
+    Check ($hard.threw -eq "" -and $hard.failure -like "question 2 could not be brought into fleet.db: the import of the decisions store failed:*") ("an importer that fails hard is named as the failure (" + $hard.failure + $hard.threw + ")")
+    Check ($hard.failure -notlike "*which is not in the decisions store*") "and the false 'not in the decisions store' is not repeated"
+    # (a) a store with a gap: the importer exits 0 and says "source refused"; question 3 is in the store.
+    $q3File = Write-List -Name "t0601-q3.json" -Text '{"title":"Is the third question stored?","kind":"yes-no","whatItIs":"And another.","group":"t0601","askedBy":"orc-g"}'
+    $add3 = Invoke-HordeDecisionCommand -Verb add -Given @{ File = $q3File }
+    Check ($add3.failure -eq "") "CONTROL: question 3 was added to the store"
+    foreach ($f in $q2Files) { Remove-Item -LiteralPath (Join-Path (Get-HordeDecisionStoreRoot) $f) -Force }
+    $gap = Publish-List '{"items":[{"questionNumber":3,"text":"Third question?"}]}' $senderG
+    Check ($gap.threw -eq "" -and $gap.failure -like "question 3 could not be brought into fleet.db: *source refused*nothing imported from it*") ("a store with a gap is named, with the importer's own line (" + $gap.failure + $gap.threw + ")")
+    Check ($gap.failure -notlike "*which is not in the decisions store*") "and the false 'not in the decisions store' is not repeated for it"
+    $still = Publish-List '{"items":[{"questionNumber":4242,"text":"never asked"}]}' $senderG
+    Check ($still.failure -like "*question 4242*" -and $still.failure -like "*could not be brought into fleet.db*") ("CONTROL: with the store unreadable the number is named as not brought over (" + $still.failure + ")")
 }
 finally {
     $env:HORDE_HOME = $keptHome
