@@ -251,6 +251,10 @@ function Add-HordeDecisionRecord {
         # Whatever went wrong, this writer's own temporary file does not stay. After a move there is no
         # file of that name, and this does nothing.
         if ($moved -cne "moved" -and $moved -cne "unconfirmed") { try { [System.IO.File]::Delete($tmpPath) } catch { } }
+        # Whatever the answer, what this process remembers of that name is forgotten: the next read
+        # reads it (the cache above says why).
+        $own = $script:HordeDecisionRecordCache[(Get-HordeDecisionRecordCacheKey -Root $Root)]
+        if ($null -ne $own) { $own.Remove([System.IO.Path]::GetFileName($recPath)) }
     }
     if ($moved -ceq "moved") { return "created" }
     if ($moved -ceq "unconfirmed") { return "unconfirmed" }
@@ -268,6 +272,59 @@ function Confirm-HordeDecisionRecord {
     # record for writing, and no byte of a record is ever changed.
     param([Parameter(Mandatory = $true)][string]$Root, [Parameter(Mandatory = $true)][long]$Sequence)
     return (Confirm-HordeFileDurable -Path (Join-Path $Root (Get-HordeDecisionRecordName -Sequence $Sequence)))
+}
+
+# A PER-PROCESS CACHE OF READ RECORDS (T-0606). Every operation folds the whole store, and the cost of
+# that grew with the square of the records: test/test-decisions-change made 41,659 record reads and
+# 133,627 schema checks (583 s on PowerShell 5.1, 241 s on 7, measured 2026-12-10). Nothing is cached ON
+# DISK - the store stays the only copy of the truth; this is memory of what THIS process already read,
+# and a file is believed only while it still looks as it did:
+#   - keyed by folder, then by file name, and holding the file's size and last write time as they were
+#     BEFORE it was read (a file that changes during the read is read again next time);
+#   - only a record that read "ok" is kept: a busy, torn, missing or unreadable one is read again every
+#     time, as it always was;
+#   - a link is never cached (its own size and time say nothing of its target's);
+#   - a file whose write time was within RACY of the moment it was looked at is read again next time,
+#     whatever it looks like: two writes inside one tick of the file system's clock can leave the same
+#     size and the same time (git's "racily clean" rule). One extra read per just-written record;
+#   - this module's own write forgets the record it wrote (Add-HordeDecisionRecord);
+#   - every read of a folder keeps only the files it just listed, so a deleted record is dropped, and the
+#     cache holds at most RootsMax folders (it is cleared when a new one would be the one past that), so
+#     a process that opens many stores does not hold them all.
+# What is kept is the parsed record itself, handed out again as it is: no caller changes a record (the
+# fold copies what it keeps), which test/test-decisions-cache.ps1 holds. Not seen: a record rewritten by
+# ANOTHER process to the same size within RACY of an earlier read of it; the store is write-once, so
+# only a person or a crash does that, and the write time then moves on at the next write.
+$script:HordeDecisionRecordCache = @{}
+$script:HordeDecisionRecordCacheRootsMax = 32
+$script:HordeDecisionRecordRacyTicks = [long]1000000   # 100 ms in 100 ns ticks
+
+function Get-HordeDecisionRecordCacheKey {
+    param([Parameter(Mandatory = $true)][string]$Root)
+    return ([System.IO.Path]::GetFullPath($Root)).TrimEnd([char]92, [char]47)
+}
+
+function Read-HordeDecisionRecordCached {
+    # Read-HordeDecisionRecordFile, or what this process read of the file before when it still looks the
+    # same. -Known is the folder's entries from the last read of it (or $null), -Seen the table of the
+    # entries this read keeps.
+    param([Parameter(Mandatory = $true)][string]$Path, [Parameter(Mandatory = $true)][string]$Key, $Known, [Parameter(Mandatory = $true)]$Seen)
+    $now = [datetime]::UtcNow.Ticks
+    $size = [long]-1
+    $ticks = [long]-1
+    try {
+        $info = [System.IO.FileInfo]::new($Path)
+        if ($info.Exists -and ($info.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) { $size = [long]$info.Length; $ticks = [long]$info.LastWriteTimeUtc.Ticks }
+    } catch { $size = [long]-1 }
+    if ($size -ge 0 -and $null -ne $Known) {
+        $hit = $Known[$Key]
+        if ($null -ne $hit -and $hit.settled -and $hit.size -eq $size -and $hit.ticks -eq $ticks) { $Seen[$Key] = $hit; return $hit.read }
+    }
+    $read = Read-HordeDecisionRecordFile -Path $Path
+    if ($size -ge 0 -and $read.kind -ceq "ok") {
+        $Seen[$Key] = @{ size = $size; ticks = $ticks; settled = (($now - $ticks) -gt $script:HordeDecisionRecordRacyTicks); read = $read }
+    }
+    return $read
 }
 
 function Read-HordeDecisionRecordFile {
@@ -357,6 +414,9 @@ function Get-HordeDecisionRecords {
     }
     $numbered.Sort()
     $records = New-Object System.Collections.ArrayList
+    $cacheKey = Get-HordeDecisionRecordCacheKey -Root $Root
+    $known = $script:HordeDecisionRecordCache[$cacheKey]
+    $seen = @{}
     $last = [long]0
     foreach ($seq in $numbered) {
         $leaf = Get-HordeDecisionRecordName -Sequence $seq
@@ -370,9 +430,12 @@ function Get-HordeDecisionRecords {
             if ($gap -gt 1) { $why = "records " + ($last + 1) + " to " + ($seq - 1) + " (" + $gap + " of them) are not in the store folder, though a later record is: they were deleted" }
             [void]$records.Add([pscustomobject]@{ sequence = ($last + 1); span = $gap; file = (Get-HordeDecisionRecordName -Sequence ($last + 1)); kind = "missing"; data = $null; reason = $why })
         }
-        $read = Read-HordeDecisionRecordFile -Path (Join-Path $Root $leaf)
+        $read = Read-HordeDecisionRecordCached -Path (Join-Path $Root $leaf) -Key $leaf -Known $known -Seen $seen
         [void]$records.Add([pscustomobject]@{ sequence = $seq; span = [long]1; file = $leaf; kind = $read.kind; data = $read.data; reason = $read.reason })
         $last = $seq
     }
+    # Only what this read listed is kept: a deleted record drops out here.
+    if (-not $script:HordeDecisionRecordCache.ContainsKey($cacheKey) -and $script:HordeDecisionRecordCache.Count -ge $script:HordeDecisionRecordCacheRootsMax) { $script:HordeDecisionRecordCache = @{} }
+    $script:HordeDecisionRecordCache[$cacheKey] = $seen
     return [pscustomobject]@{ state = "ok"; reason = ""; last = $last; records = @($records); strays = @($strays) }
 }

@@ -1452,13 +1452,43 @@ function Test-HordeDecisionEvent {
     return @()
 }
 
+# WHAT WAS FOUND IN A STORED RECORD IS REMEMBERED, WHEN THE CALLER SAYS THE RECORD IS NEVER CHANGED
+# (T-0606). Checking one record against its schemas is nearly all of what a fold costs (measured
+# 2026-10-06: 1128 of 1260 ms for 81 records), and the store hands the same parsed record out again for as
+# long as its file looks the same (decisions/Store.ps1). So the findings are kept against that parsed
+# record, for the definitions they were worked out with; a record the store reads anew is a new object
+# and is checked anew. ONLY WITH -Remember: a record built by hand, which a test or a caller may change
+# and fold again, is always checked. Level is "envelope" or "event".
+$script:HordeDecisionFindingsMemo = New-Object 'System.Runtime.CompilerServices.ConditionalWeakTable[object,object]'
+
+function Get-HordeDecisionRecordFindings {
+    param($Ev, $Definitions, [string]$Level, [switch]$Remember)
+    if (-not $Remember) {
+        if ($Level -ceq "envelope") { return @(Test-HordeDecisionEnvelope -Ev $Ev -Definitions $Definitions) }
+        return @(Test-HordeDecisionEvent -Ev $Ev -Definitions $Definitions)
+    }
+    $memo = $null
+    if (-not $script:HordeDecisionFindingsMemo.TryGetValue($Ev, [ref]$memo)) {
+        $memo = @{ definitions = $Definitions }
+        $script:HordeDecisionFindingsMemo.Add($Ev, $memo)
+    } elseif (-not [object]::ReferenceEquals($memo["definitions"], $Definitions)) {
+        $memo.Clear()
+        $memo["definitions"] = $Definitions
+    }
+    if (-not $memo.ContainsKey($Level)) {
+        if ($Level -ceq "envelope") { $memo[$Level] = @(Test-HordeDecisionEnvelope -Ev $Ev -Definitions $Definitions) }
+        else { $memo[$Level] = @(Test-HordeDecisionEvent -Ev $Ev -Definitions $Definitions) }
+    }
+    return $memo[$Level]
+}
+
 function Add-HordeDecisionRecordToState {
     # Apply one record of the store (decisions/Store.ps1: { sequence; span; file; kind; data; reason })
     # to the list. Returns "" when it applied, or why it did not; either way the list says so itself, in
     # .unreadable or .ignored, so a caller that only shows the list still shows the problem.
     # span is how many numbers of the order the entry covers: 1, or for a gap of missing records, all
     # of them at once. An entry with no span covers one.
-    param($State, $Record, $Definitions)
+    param($State, $Record, $Definitions, [switch]$Remember)
     $span = [long]1
     if (Test-HordeDecisionMember -Object $Record -Name "span") { $span = [long]$Record.span }
     $State.lastSequence = [long]$Record.sequence + $span - 1
@@ -1467,7 +1497,7 @@ function Add-HordeDecisionRecordToState {
     else {
         # The envelope first, and the record's place: only a record that passes both is believed about
         # anything, its kind's name included.
-        $cover = @(Test-HordeDecisionEnvelope -Ev $Record.data -Definitions $Definitions)
+        $cover = @(Get-HordeDecisionRecordFindings -Ev $Record.data -Definitions $Definitions -Level "envelope" -Remember:$Remember)
         if ($cover.Count -gt 0) { $why = $cover[0] }
         elseif ([long]$Record.data.sequence -ne [long]$Record.sequence) { $why = "it says it is record " + $Record.data.sequence + ", which is not its place in the store" }
         elseif ($null -eq $script:HordeDecisionEventKinds["$($Record.data.kind)"]) {
@@ -1490,7 +1520,7 @@ function Add-HordeDecisionRecordToState {
             return ""
         }
         else {
-            $shape = @(Test-HordeDecisionEvent -Ev $Record.data -Definitions $Definitions)
+            $shape = @(Get-HordeDecisionRecordFindings -Ev $Record.data -Definitions $Definitions -Level "event" -Remember:$Remember)
             if ($shape.Count -gt 0) { $why = $shape[0] }
         }
     }
@@ -1517,11 +1547,13 @@ function Add-HordeDecisionRecordToState {
 }
 
 function ConvertTo-HordeDecisionState {
-    # THE FOLD: the store's records, in order, become the current list. Nothing is cached and nothing
-    # else is consulted, so the records are the single source of truth.
-    param($Records, $Definitions)
+    # THE FOLD: the store's records, in order, become the current list. The list itself is never cached
+    # and nothing else is consulted, so the records are the single source of truth. -Remember says the
+    # records came from the store and are never changed, so what was found wrong or right with each
+    # (Get-HordeDecisionRecordFindings) need not be worked out again.
+    param($Records, $Definitions, [switch]$Remember)
     $state = New-HordeDecisionState
-    foreach ($record in @($Records)) { $null = Add-HordeDecisionRecordToState -State $state -Record $record -Definitions $Definitions }
+    foreach ($record in @($Records)) { $null = Add-HordeDecisionRecordToState -State $state -Record $record -Definitions $Definitions -Remember:$Remember }
     return $state
 }
 

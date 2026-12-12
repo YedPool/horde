@@ -152,6 +152,57 @@ Check ((Get-Titles $a) -ceq "omega question about sound|delta question about sou
 Check ((Get-Unreadable $a) -ceq "2,3") "and its place, and the damaged one's, are named as unreadable"
 
 Write-Host ""
+Write-Host "--- a file is believed only while it looks as it did: size, write time, and not too fresh ---" -ForegroundColor Cyan
+# Write times are set by hand here, so each case is exact and does not wait on the file system's clock.
+function Set-WriteTime { param([string]$Path, [datetime]$At) [System.IO.File]::SetLastWriteTimeUtc($Path, $At) }
+$past = [datetime]::UtcNow.AddHours(-1)
+$e = New-TestStore
+$null = Add-Q $e "bravo question about sound"
+$null = Add-Q $e "golf question about sound"
+$p2 = Join-Path $e "0000000002.json"
+Set-WriteTime $p2 $past
+$null = Get-Titles $e
+Reset-Counts
+$null = Get-Titles $e
+Check ($script:fileReads -eq 0) ("CONTROL: a record last written an hour ago, read once, is not read again (" + $script:fileReads + " reads)")
+# Another size, the write time put back: only the size can tell.
+Edit-Record $e 2 "golf question" "golf question, longer"
+Set-WriteTime $p2 $past
+Check ((Get-Titles $e) -ceq "bravo question about sound|golf question, longer about sound") "a record rewritten to another size is read again though its write time was put back"
+# The same size, another write time: only the time can tell.
+Edit-Record $e 2 "golf question, longer" "golf question; longer"
+Set-WriteTime $p2 $past.AddMinutes(-30)
+Check ((Get-Titles $e) -ceq "bravo question about sound|golf question; longer about sound") "a record rewritten to the same size is read again when its write time moved"
+# The same size and the same write time, but the write time is too fresh to prove anything: two writes in
+# one tick of the clock look alike. A time in the future stands for that, exactly.
+$fresh = [datetime]::UtcNow.AddHours(1)
+Set-WriteTime $p2 $fresh
+$null = Get-Titles $e
+Edit-Record $e 2 "golf question; longer" "golf question! longer"
+Set-WriteTime $p2 $fresh
+Check ((Get-Titles $e) -ceq "bravo question about sound|golf question! longer about sound") "a record rewritten to the same size and the same write time, while that time was too fresh to trust, is read again"
+# A record that cannot be read is never kept as read.
+[System.IO.File]::WriteAllText($p2, "", $utf8)
+Set-WriteTime $p2 $past
+$null = Get-Unreadable $e
+Reset-Counts
+Check ((Get-Unreadable $e) -ceq "2") "a record emptied is unreadable"
+Check ($script:fileReads -ge 1) ("and is read again each time, not kept as it was found (" + $script:fileReads + " reads)")
+# This module's own write forgets the name: a record deleted and written again through the store, with the
+# same size and the old write time put back, is the new one.
+$f = New-TestStore
+$null = Add-Q $f "hotel question about sound"
+$null = Add-Q $f "india question about sound"
+$p2f = Join-Path $f "0000000002.json"
+Set-WriteTime $p2f $past
+$null = Get-Titles $f
+$newText = [System.IO.File]::ReadAllText($p2f, $utf8).Replace("india", "julie")
+Remove-Item -LiteralPath $p2f -Force
+Check ((Add-HordeDecisionRecord -Root $f -Sequence 2 -Text $newText) -ceq "created") "CONTROL: the record is written again through the store"
+Set-WriteTime $p2f $past
+Check ((Get-Titles $f) -ceq "hotel question about sound|julie question about sound") "a record this module wrote over a name it had read is the new one, though size and write time are as before"
+
+Write-Host ""
 Write-Host "--- what the cache hands out is what a cold read hands out ---" -ForegroundColor Cyan
 $null = Get-ListJson $a
 $warm = Get-ListJson $a
