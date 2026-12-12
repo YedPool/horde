@@ -1387,6 +1387,142 @@ Write-Output ("heavy-slot: running " + $Script + " with 5 GB free, output in " +
     try { $s8 = Invoke-StatusNight -Name "Sb" -Token $stPlant -Mutex $busyName } finally { $busyLock.ReleaseMutex(); $busyLock.Dispose() }
     Check ($s8.code -eq 5 -and $s8.sent.Count -eq 0) ("T-0562: a busy night (the lock is held, exit " + $s8.code + ") posts nothing")
 
+    # T-0600: A RETRY OF THE SAME NIGHT RESUMES IT. Night 12-10 a restart at 00:59 made the 01:00 retry rerun everything from zero and the
+    # night ran out. A unit with a FINISHED record (green or red, written after its gate released, its log beside it) in an earlier run of
+    # the same night label, repo and tip is taken as done; a unit with no such record (it was mid-run, here a gate that hung) runs again.
+    $rs = Join-Path $work "resume"; [void][System.IO.Directory]::CreateDirectory($rs)
+    $rsOrg = Join-Path $rs "origin"; [void][System.IO.Directory]::CreateDirectory((Join-Path $rsOrg "test\lib"))
+    [void](Git $rsOrg @("init", "-q", "-b", "main"))
+    [System.IO.File]::WriteAllText((Join-Path $rsOrg "test\lib\SuiteFiles.ps1"), "function Get-HordeSuiteFiles { param([string]`$Root) return @(Get-ChildItem -LiteralPath (Join-Path `$Root 'test') -Filter 'test-*.ps1' | Sort-Object Name) }`r`nfunction Get-HordeMachineBoundSuites { return @() }`r`n")
+    foreach ($t in @("test-a.ps1", "test-b.ps1", "test-c.ps1")) { [System.IO.File]::WriteAllText((Join-Path $rsOrg ("test\" + $t)), "exit 0`r`n") }
+    [void](Git $rsOrg @("add", "-A")); [void](Git $rsOrg @("commit", "-q", "-m", "base"))
+    $rsWr = Join-Path $rs "wr"
+    & git.exe clone -q $rsOrg (Join-Path $rsWr "Fix__Rs\tree"); if ($LASTEXITCODE -ne 0) { throw "clone failed" }
+    $rsGate = Join-Path $rs "gate.ps1"
+    # test-b is red (exit 1); test-c hangs (exit 124) while the marker file exists, as a unit the PC died in.
+    [System.IO.File]::WriteAllText($rsGate, @'
+param([string]$Script, [string]$Worktree, [string]$Out, [string]$MinFreeGB, [string]$MinCommitHeadroomGB, [string]$WaitSeconds, [string]$RunSeconds, [string]$ArgsFile)
+$a = ""; if ($ArgsFile -ne "") { $a = [System.IO.File]::ReadAllText($ArgsFile) -replace '\s+', ' ' }
+$key = $Script + " " + $a
+Add-Content -LiteralPath (Join-Path $PSScriptRoot "calls.txt") -Value $key
+[System.IO.File]::WriteAllText($Out, "stand-in log of " + $key)
+$code = 0
+if ($Script -ceq "pytest-wrap.ps1") {
+    $nm = [regex]::Match($a, '"-NodesFile", "([^"]+)"'); if ($nm.Success) { [System.IO.File]::WriteAllText(($nm.Groups[1].Value -replace '\\\\', '\'), "`n") }
+    if ($key -like "*flake8*" -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot "flake70.txt"))) { $code = 70 }
+    if ($key -like "*flake8*" -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot "flake1.txt"))) { $code = 1 }
+}
+if ($key -like "*test-b.ps1*") { $code = 1 }
+if ($key -like "*test-c.ps1*" -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot "die.txt"))) { $code = 124 }
+Write-Output ("heavy-slot: running " + $Script + " with 5 GB free, output in " + $Out); Write-Output ("heavy-slot: released exit=" + $code); exit $code
+'@)
+    $rsDay = (Get-Date).Date
+    $rsState = Join-Path $rsWr "Fix__Rs\state.json"
+    $rsState0 = '{ "lastTip": "", "units": { "test/test-b.ps1|ps51": "green", "test/test-b.ps1|pwsh7": "green" } }'
+    function Invoke-RsNight { param([datetime]$At, [string]$Wr = $rsWr, [string]$Repo = "Fix/Rs:horde:main")
+        Remove-Item -LiteralPath (Join-Path $rs "calls.txt") -Force -ErrorAction SilentlyContinue
+        [void]@(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\NightlyNet.ps1") -AtTime $At.ToString("s") -NoTell -NoCloseApps -BisectReserveMinutes 0 -CoverageFloorPercent 0 -MutexName ("Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N")) -WorkRoot $Wr -HeavySlotScript $rsGate -RunSeconds 60 -LongRunSeconds 60 -Repos $Repo)
+        $c = @(); if (Test-Path -LiteralPath (Join-Path $rs "calls.txt")) { $c = @(Get-Content -LiteralPath (Join-Path $rs "calls.txt")) }
+        $rp = Join-Path $Wr ("reports\" + $At.AddHours(-6).ToString("yyyy-MM-dd") + ".txt")
+        return [pscustomobject]@{ calls = $c; report = $(if (Test-Path -LiteralPath $rp) { [System.IO.File]::ReadAllText($rp) } else { "" }); runs = @(Get-ChildItem -LiteralPath (Join-Path $Wr "runs") -Directory | Sort-Object Name | ForEach-Object { $_.Name }) }
+    }
+    [System.IO.File]::WriteAllText($rsState, $rsState0)
+    [System.IO.File]::WriteAllText((Join-Path $rs "die.txt"), "x")
+    $r1 = Invoke-RsNight -At $rsDay.AddHours(23)
+    Check ($r1.calls.Count -eq 7) ("T-0600: the first run of the night runs the guards and all 6 units (" + $r1.calls.Count + ")")
+    # The PC died before the save: state.json is what the night began with. The retry is after midnight, the same night label.
+    [System.IO.File]::WriteAllText($rsState, $rsState0)
+    Remove-Item -LiteralPath (Join-Path $rs "die.txt") -Force
+    Start-Sleep -Seconds 1
+    $r2 = Invoke-RsNight -At $rsDay.AddDays(1).AddHours(1)
+    $r2c = @($r2.calls | Where-Object { $_ -like "*test-c.ps1*" }); $r2ab = @($r2.calls | Where-Object { $_ -like "*test-a.ps1*" -or $_ -like "*test-b.ps1*" })
+    Check ($r2.runs.Count -eq 2) ("T-0600: the retry has its own run folder (" + ($r2.runs -join ",") + ")")
+    Check ($r2ab.Count -eq 0) ("T-0600: units that finished in the interrupted run (green test-a, red test-b, both shells) are not run again (" + ($r2ab -join " | ") + ")")
+    Check ($r2c.Count -eq 2) ("T-0600: the unit that was mid-run (test-c, both shells) runs again (" + $r2c.Count + ")")
+    Check ($r2.calls.Count -eq 3) ("T-0600: the retry runs the guards and the 2 unfinished units only (" + $r2.calls.Count + ")")
+    Check ($r2.report -like "*units run: 6,*") "T-0600: the report counts the carried units as run, 6 of 6"
+    Check ($r2.report -like ("*note: RESUMED: 4 units finished in an earlier run of this night and were carried over from run " + $r2.runs[0] + "*")) "T-0600: the report says how many were carried over and from which run folder"
+    Check ($r2.report -like "*newly red (green last night): 2,*") "T-0600: the carried red still counts for the compare: test-b, green last night, is newly red in both shells"
+    $r2s = ConvertFrom-HordeJson ([System.IO.File]::ReadAllText($rsState))
+    Check ($r2s.units.'test/test-a.ps1|ps51' -ceq "green" -and $r2s.units.'test/test-b.ps1|pwsh7' -ceq "red") "T-0600: the saved state holds the carried verdicts"
+    # A second retry the same night carries what finished in either earlier run, and runs only the guards.
+    Start-Sleep -Seconds 1
+    $r3 = Invoke-RsNight -At $rsDay.AddDays(1).AddHours(2)
+    Check ($r3.calls.Count -eq 1) ("T-0600: a second retry carries everything finished in the earlier runs and runs only the guards (" + $r3.calls.Count + ")")
+    # Another night label: nothing is carried, every unit runs as today.
+    Start-Sleep -Seconds 1
+    $r4 = Invoke-RsNight -At $rsDay.AddDays(1).AddHours(23)
+    Check ($r4.calls.Count -eq 7) ("T-0600: a run of a different night date carries nothing (" + $r4.calls.Count + ")")
+    Check ($r4.report -notlike "*RESUMED*") "T-0600: and its report says nothing of a carry-over"
+
+    # T-0600 (review): the edges of the resume. Each scenario has its own repo (clone of the fixture origin) and work folder.
+    function New-RsFix { param([string]$Id)
+        $o = Join-Path $rs ("origin-" + $Id)
+        & git.exe clone -q $rsOrg $o; if ($LASTEXITCODE -ne 0) { throw "clone failed" }
+        $w = Join-Path $rs ("wr-" + $Id)
+        & git.exe clone -q $o (Join-Path $w ("Fix__" + $Id + "\tree")); if ($LASTEXITCODE -ne 0) { throw "clone failed" }
+        return [pscustomobject]@{ origin = $o; wr = $w; id = $Id }
+    }
+    function Get-RsLog { param($Fix, [string]$Run, [string]$Unit)
+        return (Join-Path (Join-Path (Join-Path $Fix.wr "runs") $Run) ((Get-HordeNightlyFileStem ("Fix_" + $Fix.id + "-" + $Unit)) + ".log"))
+    }
+    $rsAt1 = $rsDay.AddHours(23); $rsAt2 = $rsDay.AddDays(1).AddHours(1)
+    # A: origin moves to a new commit between the runs: the finished records are of another tip, so everything runs again.
+    $fa = New-RsFix "Ra"
+    $ra1 = Invoke-RsNight -At $rsAt1 -Wr $fa.wr -Repo "Fix/Ra:horde:main"
+    Check ($ra1.calls.Count -eq 7) ("T-0600 (tip): the first run ran the guards and 6 units (" + $ra1.calls.Count + ")")
+    [System.IO.File]::WriteAllText((Join-Path $fa.origin "moved.txt"), "moved"); [void](Git $fa.origin @("add", "-A")); [void](Git $fa.origin @("commit", "-q", "-m", "a merge in the night"))
+    Start-Sleep -Seconds 1
+    $ra2 = Invoke-RsNight -At $rsAt2 -Wr $fa.wr -Repo "Fix/Ra:horde:main"
+    Check ($ra2.calls.Count -eq 7) ("T-0600 (tip): a retry on a moved tip runs everything again, the guards and 6 units (" + $ra2.calls.Count + ")")
+    Check ($ra2.report -like "*note: Fix/Ra: 6 finished records of an earlier run of this night were not carried: the repo tip has moved since*" -and $ra2.report -notlike "*RESUMED*") "T-0600 (tip): and the report says the tip has moved and carries nothing"
+    # B: a carried unit's log is deleted, another's is emptied: both run again, the other four are carried.
+    $fb = New-RsFix "Rb"
+    $rb1 = Invoke-RsNight -At $rsAt1 -Wr $fb.wr -Repo "Fix/Rb:horde:main"
+    Remove-Item -LiteralPath (Get-RsLog $fb $rb1.runs[0] "test/test-a.ps1|ps51") -Force
+    [System.IO.File]::WriteAllText((Get-RsLog $fb $rb1.runs[0] "test/test-a.ps1|pwsh7"), "")
+    Start-Sleep -Seconds 1
+    $rb2 = Invoke-RsNight -At $rsAt2 -Wr $fb.wr -Repo "Fix/Rb:horde:main"
+    $rb2a = @($rb2.calls | Where-Object { $_ -like "*test-a.ps1*" })
+    Check ($rb2.calls.Count -eq 3 -and $rb2a.Count -eq 2) ("T-0600 (log): a unit whose log was deleted and one whose log is empty run again, nothing else but the guards does (" + $rb2.calls.Count + " calls, " + $rb2a.Count + " of test-a)")
+    Check ($rb2.report -like "*note: RESUMED: 4 units*") "T-0600 (log): and the other 4 are carried"
+    # C: a torn line and a garbage line in a finished.jsonl, and an older run folder whose finished.jsonl cannot be read (a directory).
+    $fc = New-RsFix "Rc"
+    $rc1 = Invoke-RsNight -At $rsAt1 -Wr $fc.wr -Repo "Fix/Rc:horde:main"
+    [System.IO.File]::AppendAllText((Join-Path (Join-Path (Join-Path $fc.wr "runs") $rc1.runs[0]) "finished.jsonl"), "garbage not json`n{`"night`":`"" + $rsDay.ToString("yyyy-MM-dd") + "`",`"repo`":`"Fix/Rc`",`"tip`":`"ab")
+    $badRun = Join-Path (Join-Path $fc.wr "runs") "20000101-000000"
+    [void][System.IO.Directory]::CreateDirectory((Join-Path $badRun "finished.jsonl"))
+    Start-Sleep -Seconds 1
+    $rc2 = Invoke-RsNight -At $rsAt2 -Wr $fc.wr -Repo "Fix/Rc:horde:main"
+    Check ($rc2.report -like "*note: RESUMED: 6 units*" -and $rc2.calls.Count -eq 1) ("T-0600 (torn): garbage and a torn last line are skipped, the 6 good records are carried, the night is fine (" + $rc2.calls.Count + " calls)")
+    $rcLog = [System.IO.File]::ReadAllText((Join-Path $fc.wr "nightly.log"))
+    Check ($rcLog -like "*the finished records of run 20000101-000000 could not be read, its units run again*" -and $rcLog -notlike "*nightly net*FAILED*") "T-0600 (unreadable): a finished.jsonl that cannot be read is skipped with one log line, the night does not fail"
+    # D: a pytest repo whose flake8 unit ends in the wrapper's own exit 70 (no python): never recorded, so it runs again; pytest-all is carried.
+    $fd = New-RsFix "Rd"
+    [System.IO.File]::WriteAllText((Join-Path $rs "flake70.txt"), "x")
+    $rd1 = Invoke-RsNight -At $rsAt1 -Wr $fd.wr -Repo "Fix/Rd:pytest:main"
+    Start-Sleep -Seconds 1
+    $rd2 = Invoke-RsNight -At $rsAt2 -Wr $fd.wr -Repo "Fix/Rd:pytest:main"
+    Check ($rd1.calls.Count -eq 2 -and $rd2.calls.Count -eq 1 -and $rd2.calls[0] -like "*flake8*") ("T-0600 (wrapper exit): flake8 that ended in exit 70 runs again, pytest-all is carried (" + $rd1.calls.Count + " then " + $rd2.calls.Count + " calls)")
+    Check ($rd2.report -like "*note: RESUMED: 1 units*") "T-0600 (wrapper exit): one unit carried"
+    # D2: the same unit ending in a real failure exit (1) is a recorded red and is carried.
+    Remove-Item -LiteralPath (Join-Path $rs "flake70.txt") -Force
+    [System.IO.File]::WriteAllText((Join-Path $rs "flake1.txt"), "x")
+    $fe = New-RsFix "Re"
+    [void](Invoke-RsNight -At $rsAt1 -Wr $fe.wr -Repo "Fix/Re:pytest:main")
+    Start-Sleep -Seconds 1
+    $re2 = Invoke-RsNight -At $rsAt2 -Wr $fe.wr -Repo "Fix/Re:pytest:main"
+    Check ($re2.calls.Count -eq 0 -and $re2.report -like "*note: RESUMED: 2 units*") ("T-0600 (wrapper exit): a flake8 red from a real failure exit 1 is carried like any red, nothing runs (" + $re2.calls.Count + " calls)")
+    Remove-Item -LiteralPath (Join-Path $rs "flake1.txt") -Force
+
+    # E: two repos in one work folder at the SAME tip (clones of one origin) with the same unit names: a record of one is never the other's.
+    $ff = New-RsFix "Rf"
+    & git.exe clone -q $ff.origin (Join-Path $ff.wr "Fix__Rg\tree"); if ($LASTEXITCODE -ne 0) { throw "clone failed" }
+    [void](Invoke-RsNight -At $rsAt1 -Wr $ff.wr -Repo "Fix/Rf:horde:main")
+    Start-Sleep -Seconds 1
+    $rg2 = Invoke-RsNight -At $rsAt2 -Wr $ff.wr -Repo "Fix/Rg:horde:main"
+    Check ($rg2.calls.Count -eq 7 -and $rg2.report -notlike "*RESUMED*") ("T-0600 (repo): another repo of the same night and tip carries nothing from this one (" + $rg2.calls.Count + " calls)")
+
     # ONLY PYTEST'S SUMMARY NAMES A FAILED TEST (2026-11-05: the night's report listed a captured log line,
     # "ERROR    root:web_reader_dialog.py:2953 ...", as a newly red test). A fake python replays that shape.
     $replay = Join-Path $work "replay"
