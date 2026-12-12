@@ -246,6 +246,14 @@ try {
     # watch is 30 s, so a pass cannot be the watch happening to end: before the change this took the
     # rest of the watch, about 27 s, and failed the 8 s allowed.
     [System.IO.File]::WriteAllText((Join-Path $hh "settings\relay-run.json"), '{"schemaVersion": 1, "settings": {"watchMs": 30000}}', $utf8)
+    # The decisions notify wake shortens a turn's watch BY DESIGN (the bell asks to be turned again
+    # quietSeconds, 30 s, after the newest answer, and the answers of sections 3 to 5b are that
+    # newest). This section tests the open watch, not the bell; so the bell is kept out of it.
+    # MEASURED 2026-12-12 (T-0604): process starts on this box got about 2x slower after the 12-11
+    # update (this run's first look 6.5 s -> 12.6 s), which moved the wake inside the 30 s watch:
+    # the run took 2 turns ("stopped after 2 turn(s): stop file") instead of 1.
+    $notifySettings = Join-Path $hh "settings\decisions-notify.json"
+    [System.IO.File]::WriteAllText($notifySettings, '{"schemaVersion": 1, "settings": {"quietSeconds": 600}}', $utf8)
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = "powershell.exe"
     $psi.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"" + (Join-Path $root "horde.ps1") + "`" relay run -Relay local -RelayRoot `"" + $mailboxes + "`""
@@ -283,10 +291,11 @@ try {
         $stop = Invoke-HordeCliProcess -Root $root -HordeArgs @("relay", "stop") -Env @{ HORDE_HOME = $hh }
         $ended = $liveRun.WaitForExit(20000)
         $stopTook = $waited.ElapsedMilliseconds
-        Check ($stop.code -eq 0 -and $ended -and $liveRun.ExitCode -eq 0 -and $liveOut.Result.Contains("stopped after 1 turn(s): stop file")) ("horde relay stop ends that run inside its 30 s watch - " + $stopTook + " ms, where it was the rest of the watch - and it was all one turn: one watch, one request of the relay")
+        Check ($stop.code -eq 0 -and $ended -and $liveRun.ExitCode -eq 0 -and $liveOut.Result.Contains("stopped after 1 turn(s): stop file")) ("horde relay stop ends that run inside its 30 s watch - " + $stopTook + " ms, where it was the rest of the watch - and it was all one turn: one watch, one request of the relay (" + $(if ($liveOut.IsCompleted) { (@($liveOut.Result -split "`n" | Where-Object { $_ -like "stopped after*" }) -join "") } else { "run output not finished" }) + "; stop exit " + $stop.code + ", run exit " + $(if ($liveRun.HasExited) { $liveRun.ExitCode } else { "none" }) + ")")
     } finally {
         if (-not $liveRun.HasExited) { $liveRun.Kill() }
         $liveRun.Dispose()
+        [System.IO.File]::Delete($notifySettings)
         [System.IO.File]::WriteAllText((Join-Path $hh "settings\relay-run.json"), '{"schemaVersion": 1, "settings": {"watchMs": 200}}', $utf8)
     }
 
