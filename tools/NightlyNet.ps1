@@ -82,7 +82,7 @@
 #   tip (green or red; the gate released with its exit, the verdict was decided, its log is in the run folder) gets one line in that
 #   run folder's finished.jsonl (night label, repo, tip, unit, verdict, log file; pytest-all also its red nodes). A run of the SAME
 #   night label, repo and tip takes those units as done, with their real verdicts, runs only the rest and says in the report how
-#   many it carried over and from which run folder. A unit with no such line (the PC died in it, it hung, its gate ran nothing) runs
+#   many it carried over and from which run folder. A unit with no such line (the PC died in it, it hung, its gate ran nothing, its exit was the wrapper's own) runs
 #   again; a record whose log file is gone, a moved tip or another night date carries nothing. Bisect steps are never recorded.
 #
 # Exit: 0 reported, 5 another run holds the lock (M is told), 3 the tell failed (the report is in the report folder, its findings pending in state.json), 4 outside
@@ -470,18 +470,35 @@ function Write-NightlyFinished {
     # T-0600: the finished record of one unit at the tip, written AFTER its verdict was decided from the gate's own exit, so a
     # unit the PC died in never has one. A carried unit is not written again: its record stays in the folder that ran it, so a
     # second retry finds it there. Never throws: a record that cannot be written costs a rerun, not the night.
+    # A record needs a log with something in it: an empty log proves nothing ran (the reader asks the same).
     param($Ctx, [string]$Unit, [string]$Verdict, [string]$Log, [string[]]$Nodes = @())
     try {
+        $lf = Join-Path $RunDir $Log
+        if (-not (Test-Path -LiteralPath $lf -PathType Leaf) -or (Get-Item -LiteralPath $lf).Length -le 0) { return }
         [void][System.IO.Directory]::CreateDirectory($RunDir)
         $rec = [ordered]@{ night = $Date; repo = $Ctx.repo; tip = $Ctx.tip; unit = $Unit; verdict = $Verdict; log = $Log; nodes = @($Nodes); at = (Get-Date).ToString("s") }
         [System.IO.File]::AppendAllText((Join-Path $RunDir "finished.jsonl"), ((ConvertTo-Json -InputObject $rec -Compress) + "`n"), (New-Object System.Text.UTF8Encoding($false)))
     } catch { Write-NightlyNetLine ("the finished record of " + $Unit + " could not be written: " + (ConvertTo-HordeNightlyText ("" + $_.Exception.Message))) }
 }
 
+function Test-NightlyRecordable {
+    # T-0600: did this verdict come from the suite really running? green: the gate's exit 0. red: only a real test-failure exit.
+    # A pytest repo's wrapper says 1 for failing tests and 70 (or 71) for its own failures (no python, no verdict line): those
+    # read red in Get-HordeNightlyVerdict but are no result of the tests, so they are never recorded. A horde unit's red is the
+    # suite's own exit, whatever it is, except the wrapper's 70. No exit code at all is never recorded.
+    param($Ctx, [string]$Verdict, $Run)
+    if ($null -eq $Run -or $null -eq $Run.code -or "" + $Run.code -eq "") { return $false }
+    $c = [int]$Run.code
+    if ($Verdict -ceq "green") { return ($c -eq 0) }
+    if ($Verdict -cne "red") { return $false }
+    if ($Ctx.kind -ceq "pytest") { return ($c -eq 1) }
+    return ($c -ne 70)
+}
+
 function Read-NightlyFinished {
     # T-0600: the units of THIS night, repo and tip that an earlier run folder holds a finished record for: unit -> { verdict; nodes;
     # from (the run folder) }. Oldest folder first, so the newest record of a unit wins. A record counts only when it is green or red, its log file
-    # is still beside it, and it names tonight's label, this repo and this exact tip. Unreadable lines are skipped. stale: how
+    # is still beside it with something in it, and it names tonight's label, this repo and this exact tip. Unreadable lines are skipped. stale: how
     # many records of this night and repo were left out because the tip had moved.
     param($Ctx)
     $found = @{}
@@ -492,7 +509,11 @@ function Read-NightlyFinished {
         if ($d.FullName -ceq $RunDir) { continue }
         $f = Join-Path $d.FullName "finished.jsonl"
         if (-not (Test-Path -LiteralPath $f)) { continue }
-        foreach ($line in @([System.IO.File]::ReadAllLines($f, (New-Object System.Text.UTF8Encoding($false))))) {
+        # A file that is locked or cannot be read costs its own units a rerun, never the night.
+        $lines = $null
+        try { $lines = @([System.IO.File]::ReadAllLines($f, (New-Object System.Text.UTF8Encoding($false)))) }
+        catch { Write-NightlyNetLine ("the finished records of run " + $d.Name + " could not be read, its units run again: " + (ConvertTo-HordeNightlyText ("" + $_.Exception.Message))); continue }
+        foreach ($line in $lines) {
             if ($line.Trim() -eq "") { continue }
             try {
                 $r = ConvertFrom-HordeJson $line
@@ -501,7 +522,7 @@ function Read-NightlyFinished {
                 $v = "" + $r.verdict
                 if ($v -cne "green" -and $v -cne "red") { continue }
                 $log = "" + $r.log
-                if ($log -eq "" -or $log -ne [System.IO.Path]::GetFileName($log) -or -not (Test-Path -LiteralPath (Join-Path $d.FullName $log) -PathType Leaf)) { continue }
+                if ($log -eq "" -or $log -ne [System.IO.Path]::GetFileName($log) -or -not (Test-Path -LiteralPath (Join-Path $d.FullName $log) -PathType Leaf) -or (Get-Item -LiteralPath (Join-Path $d.FullName $log)).Length -le 0) { continue }
                 $found["" + $r.unit] = [pscustomobject]@{ verdict = $v; nodes = @(@($r.nodes) | Where-Object { "" + $_ -ne "" } | ForEach-Object { "" + $_ }); from = $d.Name }
             } catch { }
         }
@@ -552,11 +573,12 @@ function Invoke-NightlyPhaseOne {
     $units = Get-NightlyUnits $Ctx
     $Ctx.units = @($units)
     # T-0600: units an earlier run of this night finished are taken as done (see the header), and the report says so.
-    $fin = Read-NightlyFinished $Ctx
+    $fin = [pscustomobject]@{ units = @{}; stale = 0 }
+    try { $fin = Read-NightlyFinished $Ctx } catch { Write-NightlyNetLine ("the finished records could not be read, every unit runs: " + (ConvertTo-HordeNightlyText ("" + $_.Exception.Message))) }
     foreach ($u in $units) { if ($fin.units.ContainsKey($u)) { $Ctx.carried[$u] = $fin.units[$u] } }
     if ($Ctx.carried.Count -gt 0) {
         $origins = @($Ctx.carried.Values | ForEach-Object { $_.from } | Sort-Object -Unique)
-        $msg = "RESUMED: " + $Ctx.carried.Count + " units finished in the interrupted run of this night were carried over from " + $(if ($origins.Count -eq 1) { "run " } else { "runs " }) + ($origins -join ", ") + " and not run again, with their real verdicts"
+        $msg = "RESUMED: " + $Ctx.carried.Count + " units finished in an earlier run of this night and were carried over from " + $(if ($origins.Count -eq 1) { "run " } else { "runs " }) + ($origins -join ", ") + " and not run again, with their real verdicts"
         $Ctx.notes += $msg
         Write-NightlyNetLine ($Ctx.repo + " " + $msg)
     }
@@ -642,7 +664,7 @@ function Invoke-NightlyUnitQueue {
         Write-NightlyNetLine ($Ctx.repo + " " + $u + " -> " + $v + " in " + [int]$uclock.Elapsed.TotalSeconds + " s")
         if ($v -ceq "absent") { continue }
         $Ctx.verdicts[$u] = $v
-        if ($v -ceq "green" -or $v -ceq "red") { Write-NightlyFinished -Ctx $Ctx -Unit $u -Verdict $v -Log ([System.IO.Path]::GetFileName($script:LastSlotRun.out)) }
+        if (Test-NightlyRecordable -Ctx $Ctx -Verdict $v -Run $script:LastSlotRun) { Write-NightlyFinished -Ctx $Ctx -Unit $u -Verdict $v -Log ([System.IO.Path]::GetFileName($script:LastSlotRun.out)) }
         if ($v -ceq "unrun") { $Ctx.unrun++ }
     }
     # The memory may have come back on this repo's last unit: try those now, before the next repo's guards.
