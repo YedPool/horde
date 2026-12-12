@@ -32,5 +32,6 @@ function Test-HordeClockAdvanced {
     $moved = $c2 - $c1
     # Not shorter than what really elapsed (1 ms for rounding), and in milliseconds: a microsecond
     # clock would show 1000 times more, far past this ceiling.
+    # The +1000 is a scheduling allowance for a loaded machine, not a measured bound.
     return ($moved -ge ($waited - 1) -and $moved -le (20 * $waited + 1000))
 }

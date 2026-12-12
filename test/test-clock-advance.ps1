@@ -19,7 +19,9 @@ trap { Register-HordeSuiteError $_; continue }
 $tick = 15.625
 # The fixture world: $script:real is the independent reference (what really elapsed), $script:t is what the
 # clock under test shows. A coarse sleep of n ms lasts at least one tick and only whole ticks below n:
-# Sleep(30) lasts 15.625 ms in the worst phase (measured on PS 5.1: it returned in under 25 ms).
+# Sleep(30) lasts 15.625 ms in the worst phase. Start-Sleep on Windows PowerShell 5.1 CAN return after one
+# 15.6 ms timer tick; that was not observed on this box (300 real sleeps here gave a minimum of 30.3 ms).
+# The nightly failed on this check on 12-05 and in the 12-10 night run.
 $script:real = 0.0
 $script:t = 0.0
 function Reset-World { $script:real = 0.0; $script:t = 0.0 }
