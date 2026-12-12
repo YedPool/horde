@@ -1382,6 +1382,28 @@ Write-Output ("heavy-slot: running " + $Script + " with 5 GB free, output in " +
     Check ($s9.sent.Count -eq 0 -and $s9.log -like "*subset run*no commit status posted*") "T-0562: a person's -Limit run (a partial night) posts nothing"
     $s7 = Invoke-StatusNight -Name "Sp" -Token $stPlant -More @("-Plan")
     Check ($s7.sent.Count -eq 0) "T-0562: -Plan posts nothing"
+    # T-0588 slice 2: the orchestrator hands the stale-meter alarm to the report. A stand-in meter program answers (the suite never reads the real one).
+    $mtStale = Join-Path $bc "meter-stale.mjs"; $mtFresh = Join-Path $bc "meter-fresh.mjs"
+    [System.IO.File]::WriteAllText($mtStale, "console.log(JSON.stringify({ exists: true, rows: 5, newest: Date.now() - 49 * 3600000 }));" + "`n")
+    [System.IO.File]::WriteAllText($mtFresh, "console.log(JSON.stringify({ exists: true, rows: 5, newest: Date.now() - 60000 }));" + "`n")
+    $s13 = Invoke-StatusNight -Name "Zs" -More @("-MeterCli", $mtStale)
+    Check ($s13.report -like "*FLEET METER*2 days old*register-schedule.ps1*") ("T-0588: a stale meter is named in the night's report (" + (@($s13.report -split "`n" | Where-Object { $_ -like "*FLEET METER*" }) -join " | ") + ")")
+    Check ($s13.log -like "*FLEET METER*") "T-0588: and in the night's log"
+    $s13t = Invoke-StatusNight -Name "Zt" -Token $stPlant -More @("-MeterCli", $mtStale)
+    Check ($s13t.report -like "*FLEET METER*register-schedule.ps1*") "T-0588: and the report rewritten after the commit status posts keeps it"
+    $s14 = Invoke-StatusNight -Name "Zf" -More @("-MeterCli", $mtFresh)
+    Check ($s14.report -notlike "*FLEET METER*") "T-0588: a fresh meter adds nothing to the report"
+    Check ($s5.report -notlike "*FLEET METER*") "T-0588: a suite run with no -MeterCli never reads the real meter"
+    # A STALE real meter database in the suite's own home: a suite run with no -MeterCli must still not read it.
+    $mtSeed = Join-Path $bc "meter-seed.mjs"
+    [System.IO.File]::WriteAllText($mtSeed, ("import { openStore } from 'file:///" + ((Join-Path $root "fleet-metrics\store.mjs") -replace "\\", "/") + "';`n" + "const s = openStore(process.argv[2]);`n" + "s.db.prepare(""INSERT INTO tokens_requests (source, at, request_id, session_id, orc, rank, model, family, input, output, cache_read, cache_write_5m, cache_write_1h, context_tokens, cost_usd) VALUES ('tokens', ?, 'r1', 's1', 'T', 'unknown', 'm', 'opus', 1, 1, 0, 0, 0, 1, 0.5)"").run(Date.now() - 49 * 3600000);`n" + "s.close();`n"))
+    $mtNode = (Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if ($null -ne $mtNode) {
+        & $mtNode.Source $mtSeed $env:HORDE_HOME
+        Check (Test-Path -LiteralPath (Join-Path $env:HORDE_HOME "metrics\fleet.sqlite")) "CONTROL: the suite's own home now holds a stale meter database"
+        $s15 = Invoke-StatusNight -Name "Zr" -NoSenderArg
+        Check ($s15.report -notlike "*FLEET METER*" -and $s15.report -ne "") ("T-0588: a suite run does not read the home's stale meter (" + (@($s15.report -split "`n" | Where-Object { $_ -like "*FLEET METER*" }) -join " | ") + ")")
+    }
     $busyName = "Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N")
     $busyLock = New-Object System.Threading.Mutex($true, $busyName)
     try { $s8 = Invoke-StatusNight -Name "Sb" -Token $stPlant -Mutex $busyName } finally { $busyLock.ReleaseMutex(); $busyLock.Dispose() }

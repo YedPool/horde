@@ -169,6 +169,67 @@ test('command line: collect then status against a temp home', () => {
   r.done();
 });
 
+test('status --json: no database answers exists false and makes none; with rows it gives the newest row (T-0588)', () => {
+  const r = rig();
+  const none = r.cli('status', '--json');
+  assert.equal(none.status, 0, none.stderr);
+  assert.deepEqual(JSON.parse(none.stdout), { exists: false });
+  assert.ok(!fs.existsSync(path.join(r.home, 'metrics')), 'a status read made no database folder');
+  const t = Date.now() - 3600000;
+  fs.writeFileSync(path.join(r.projects, 's1.log'), line('a', t) + line('b', t - 5000));
+  assert.equal(r.cli('collect').status, 0);
+  const st = r.cli('status', '--json');
+  assert.equal(st.status, 0, st.stderr);
+  assert.equal(st.stdout.trim().split(String.fromCharCode(10)).length, 1, 'one line');
+  const j = JSON.parse(st.stdout);
+  assert.equal(j.exists, true);
+  assert.equal(j.rows, 2);
+  assert.equal(j.newest, t);
+  r.done();
+});
+
+test('status --json newest ignores tokens_limits: the 2-minute limit watch writes it, and must not hide a dead collect (T-0588)', () => {
+  const r = rig();
+  const t = Date.now() - 49 * 3600000;
+  fs.writeFileSync(path.join(r.projects, 's1.log'), line('a', t));
+  assert.equal(r.cli('collect').status, 0);
+  const s = openStore(r.home);
+  s.apply({ tokens_limits: [{ at: Date.now() - 60000, session_id: 's', orc: 'T', hit_uuid: 'h9', limit_type: 'five_hour', resets_at: null }] }, null);
+  s.close();
+  const j = JSON.parse(r.cli('status', '--json').stdout);
+  assert.equal(j.newest, t, 'the newest row is the collector row, not the fresher limit hit');
+  r.done();
+});
+
+test('collect writes a heartbeat on every run, even one that finds nothing new; status --json gives it as lastCollectAt (T-0588)', () => {
+  const r = rig();
+  const t = Date.now() - 5 * 3600000;
+  fs.writeFileSync(path.join(r.projects, 's1.log'), line('a', t));
+  const before = Date.now();
+  assert.equal(r.cli('collect').status, 0);
+  let j = JSON.parse(r.cli('status', '--json').stdout);
+  assert.equal(j.newest, t, 'an idle fleet: the newest row is 5 h old');
+  assert.ok(j.lastCollectAt >= before - 1000 && j.lastCollectAt <= Date.now() + 1000, 'but the heartbeat is now');
+  const s = openStore(r.home);
+  s.setState('collect_last_run_at', new Date(Date.now() - 3 * 3600000).toISOString());
+  s.close();
+  j = JSON.parse(r.cli('status', '--json').stdout);
+  assert.ok(j.lastCollectAt < Date.now() - 2.9 * 3600000, 'a stale heartbeat reads as stale (rows alone do not freshen it)');
+  assert.equal(r.cli('collect').status, 0, 'a second collect finds nothing new');
+  j = JSON.parse(r.cli('status', '--json').stdout);
+  assert.ok(j.lastCollectAt > Date.now() - 60000, 'and still refreshes the heartbeat');
+  r.done();
+});
+
+test('status --json on an old database with no heartbeat: lastCollectAt is null (T-0588)', () => {
+  const r = rig();
+  const s = openStore(r.home);
+  s.close();
+  const j = JSON.parse(r.cli('status', '--json').stdout);
+  assert.equal(j.lastCollectAt, null);
+  r.done();
+});
+
 test('an alert is recorded once: a second markAlerted changes nothing and says so', () => {
   const r = rig();
   const s = openStore(r.home);

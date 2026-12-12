@@ -5,7 +5,7 @@
 #       [-RunSeconds 1500] [-LongRunSeconds 3600] [-BisectReserveMinutes 30] [-MaxBisectRuns 40] [-Target M]
 #       [-MinFreeGB 4.5] [-MinCommitHeadroomGB 2] [-ShortSlotWaitSeconds 120] [-NoCloseApps] [-AppCloseWaitSeconds 60]
 #       [-AppRetryMinutes 15] [-MinFitSeconds 600] [-ProbesFile <json, for the suite>]
-#       [-StatusTokenDir <dir>] [-StatusSender <script, for the suite>] [-StatusApiBase <url, for the suite>]
+#       [-StatusTokenDir <dir>] [-StatusSender <script, for the suite>] [-StatusApiBase <url, for the suite>] [-MeterCli <fleet-metrics/cli.mjs, for the suite>]
 #   -Repos entries are OWNER/REPO:KIND:BRANCH, KIND horde (PowerShell suites, in both shells, and the repo-wide guards)
 #   or pytest (the whole pytest run, plus the critical flake8 classes). The default is horde first, then the
 #   Orahvision-Universal repo.
@@ -124,6 +124,7 @@ param(
     [string]$StatusTokenDir = "",
     [string]$StatusSender = "",
     [string]$StatusApiBase = "https://api.github.com",
+    [string]$MeterCli = "",
     [switch]$NoCloseApps,
     [switch]$Plan,
     [switch]$NoTell
@@ -911,7 +912,17 @@ try {
         catch { $statusPlan = @(); $statusLines = @("postmerge-net: NOT posted: " + (Get-HordeNightlyStatusErrorText -ErrorRecord $_ -Token "")) }
     }
     foreach ($sl in $statusLines) { Write-NightlyNetLine $sl }
-    $body = New-HordeNightlyReport -Date $Date -Repos $repoRows -Memory $memory -AppLines @($script:AppCloser.lines) -CoverageFloorPercent $CoverageFloorPercent -StatusLines $statusLines
+    # T-0588: THE STALE-METER ALARM (core Get-HordeNightlyMeterLines). The night runs from its own task, so it can say what the meter's
+    # own schedule cannot: that the meter stopped. A suite run (-AtTime or -HeavySlotScript) reads no real meter unless it is given -MeterCli.
+    $meterLines = @()
+    $meterCliPath = $MeterCli
+    if ($meterCliPath -eq "" -and $AtTime -eq "" -and $HeavySlotScript -eq "") { $meterCliPath = Join-Path (Split-Path -Parent $PSScriptRoot) "fleet-metrics\cli.mjs" }
+    if ($meterCliPath -ne "") {
+        try { $meterLines = @(Get-HordeNightlyMeterLines -Read (Read-HordeNightlyMeterStatus -CliPath $meterCliPath -HordeHome (Get-HordeHome)) -NowMs ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())) }
+        catch { $meterLines = @("FLEET METER: its data age could not be checked (" + (ConvertTo-HordeNightlyText ("" + $_.Exception.Message)) + ")") }
+        foreach ($ml in $meterLines) { Write-NightlyNetLine $ml }
+    }
+    $body = New-HordeNightlyReport -Date $Date -Repos $repoRows -Memory $memory -AppLines @($script:AppCloser.lines) -CoverageFloorPercent $CoverageFloorPercent -StatusLines $statusLines -MeterLines $meterLines
     $thin = @(Get-HordeNightlyCoverageFindings -Repos $repoRows -FloorPercent $CoverageFloorPercent)
     if ($thin.Count -gt 0) { Write-NightlyNetLine ("below the coverage floor of " + $CoverageFloorPercent + " percent: " + ($thin -join ", ")) }
     # T-0577: the report file holds the WHOLE report, never cut. The tell sends a mail copy beside it, cut by priority to the mail size limit.
@@ -944,7 +955,7 @@ try {
         catch { $postLines = @("postmerge-net: NOT posted: " + (Get-HordeNightlyStatusErrorText -ErrorRecord $_ -Token "")) }
         foreach ($pl in $postLines) { Write-NightlyNetLine $pl }
         try {
-            $body = New-HordeNightlyReport -Date $Date -Repos $repoRows -Memory $memory -AppLines @($script:AppCloser.lines) -CoverageFloorPercent $CoverageFloorPercent -StatusLines $postLines
+            $body = New-HordeNightlyReport -Date $Date -Repos $repoRows -Memory $memory -AppLines @($script:AppCloser.lines) -CoverageFloorPercent $CoverageFloorPercent -StatusLines $postLines -MeterLines $meterLines
             [System.IO.File]::WriteAllText($file, $body + "`n")
             $tellFile = Write-NightlyMailCopy -Body $body -File $file -MailFile $mailFile
         } catch { Write-NightlyNetLine ("the report could not be rewritten with the status result: " + (ConvertTo-HordeNightlyText ("" + $_.Exception.Message))) }
