@@ -190,6 +190,27 @@ try {
     Check ($rr.code -eq 0 -or ($rr.code -ne 0 -and $before.out -ceq $after.out)) ("the real command line either publishes as the proven session or refuses and changes nothing (exit " + $rr.code + ")")
     $rm = Invoke-HordeCliProcess -Root $root -HordeArgs @("decisions", "publish", "-File", $fp) -Env @{ HORDE_HOME = ""; USERPROFILE = $fakeProfile } -Shell $shell
     Check ($rm.code -ne 0) "with HORDE_HOME unset the real command line publishes nothing"
+
+    # T-0601: a question `decisions add` wrote to the store is a question publish must accept. add and show read
+    # <home>\store\decisions; publish checks fleet.db's question table in the SAME home, which only `db import`
+    # fills. U's report (2026-12-11): add made question 83, show found it, publish refused it as not in the store.
+    Write-Host ""
+    Write-Host "=== a question added to the store is accepted by publish (T-0601) ===" -ForegroundColor Cyan
+    $senderG = { [pscustomobject]@{ ok = $true; reason = ""; label = "G"; sessionId = "22222222-2222-4222-8222-222222222222" } }
+    $qFile = Write-List -Name "t0601-question.json" -Text '{"title":"Is the publish store the add store?","kind":"yes-no","whatItIs":"A question made by add.","group":"t0601","askedBy":"orc-g"}'
+    $addR = Invoke-HordeDecisionCommand -Verb add -Given @{ File = $qFile }
+    Check ($addR.failure -eq "" -and @($addR.lines).Count -gt 0) ("CONTROL: add put a question in the store (" + (@($addR.lines) -join "|") + $addR.failure + ")")
+    $showR = Invoke-HordeDecisionCommand -Verb show -Given @{ Number = 1 }
+    Check ($showR.failure -eq "" -and (@($showR.lines) -join "|") -like "*Is the publish store the add store?*") ("CONTROL: show finds question 1 (" + $showR.failure + ")")
+    $storeFiles = @(Get-ChildItem -LiteralPath (Get-HordeDecisionStoreRoot) -File | ForEach-Object { $_.Name })
+    $acc = Publish-List '{"items":[{"questionNumber":1,"text":"Is the publish store the add store?"}]}' $senderG
+    Check ($acc.threw -eq "" -and $acc.failure -eq "" -and @($acc.lines).Count -eq 1 -and $acc.lines[0] -cmatch '\Apublished 1 item') ("publish accepts a question that add made and show finds (" + (@($acc.lines) -join "|") + $acc.threw + $acc.failure + ")")
+    $accLive = Get-PublishedJson -Orc "G"
+    Check (@($accLive.lists).Count -eq 1 -and $accLive.lists[0].items[0].questionNumber -eq 1) "and G's live list names question 1"
+    $gone = Publish-List '{"items":[{"questionNumber":4242,"text":"never asked"}]}' $senderG
+    Check ($gone.failure -ceq "refused: item 1 names question 4242, which is not in the decisions store") ("CONTROL: a number the store never held is still refused (" + $gone.failure + ")")
+    $storeAfter = @(Get-ChildItem -LiteralPath (Get-HordeDecisionStoreRoot) -File | ForEach-Object { $_.Name })
+    Check (($storeFiles -join ",") -ceq ($storeAfter -join ",")) "publishing wrote nothing to the decisions store"
 }
 finally {
     $env:HORDE_HOME = $keptHome
