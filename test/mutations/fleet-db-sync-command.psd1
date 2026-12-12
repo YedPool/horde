@@ -27,6 +27,11 @@
         @{ Name = "registry-flag-accepted-by-sync"
            Find = 'if ($Verb -eq "sync") { $importOnly = @($importOnly | Where-Object { @("Ledger", "PrCache", "Changelog", "Cards", "ThrallCard") -cnotcontains $_ }) }'
            Replace = 'if ($Verb -eq "sync") { $importOnly = @() }' }
+        @{ Name = "decisions-flag-not-passed-to-sync"
+           Find = '; "--decisions" = $Decisions }
+            if ($Save)'
+           Replace = ' }
+            if ($Save)' }
         @{ Name = "test-seam-ignored"
            Find = 'if ("" + $env:HORDE_DB_SYNC_TEST_SCRIPT -ne "") { $syncScript = $env:HORDE_DB_SYNC_TEST_SCRIPT }'
            Replace = '' }

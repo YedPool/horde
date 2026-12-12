@@ -1,7 +1,7 @@
 $HordeCommand = @{
     name    = "db"
     group   = "data"
-    usage   = "db init | db status | db check | db sync [-Save -Ledger <tasks.jsonl> -PrCache <pr-cache.json> -Changelog <changelog.jsonl> -Cards <orcs folder> -ThrallCard <status.txt>] [-Force] [-TimeLimitSeconds <n>] | db import [-Ledger <tasks.jsonl>] [-PrCache <pr-cache.json>] [-Changelog <changelog.jsonl>] [-Cards <orcs folder>] [-ThrallCard <status.txt>] [-Registry <sessions folder>] [-Decisions <storedecisions folder>] [-Lots <hibernations folder>] [-DryRun]"
+    usage   = "db init | db status | db check | db sync [-Save -Ledger <tasks.jsonl> -PrCache <pr-cache.json> -Changelog <changelog.jsonl> -Cards <orcs folder> -ThrallCard <status.txt> -Decisions <storedecisions folder>] [-Force] [-TimeLimitSeconds <n>] | db import [-Ledger <tasks.jsonl>] [-PrCache <pr-cache.json>] [-Changelog <changelog.jsonl>] [-Cards <orcs folder>] [-ThrallCard <status.txt>] [-Registry <sessions folder>] [-Decisions <storedecisions folder>] [-Lots <hibernations folder>] [-DryRun]"
     summary = "fleet.db, the fleet's one database of work data, kept in HORDE_HOME\fleet.db: init: make it, or bring it to this version's schema (safe to run again); status: the file, its schema and the rows in every table, changing no data; check: SQLite's integrity and foreign-key checks and the rules one row cannot hold alone, one line per problem, exit 1 if any; import: read the old files you name (the task ledger, the PR cache, the changelog, the status cards, the Thrall card, the session registry, the decisions store, the parking lots; no path is ever defaulted) into fleet.db in one transaction, print the rows added and already there per table and every line that could not be linked, and run it twice to add nothing; -DryRun does it all and writes nothing. sync: keep task_event, changelog_entry, orc and orc_status current from the files saved with -Save (HORDE_HOME\settings\fleet-db-sync.json; no path is ever defaulted), and the sessions (session state, pane, session_pane) from the fleet registry, the live panes and the running processes: one scheduled task runs it every minute (fleet-db\register-sync.ps1), the files step runs when the last good run is 5 minutes old (or with -Force), the sessions step on every run (a snapshot is made first by a child process with its own limit; neither step failing stops the other), only one sync runs at a time (another says 'skipped'), node is stopped after -TimeLimitSeconds (50; the import is one transaction, so the database is left unchanged), below normal priority, and each run adds a line to HORDE_HOME\logs\fleet-db-sync.log; db status shows the last good run of each step. HORDE_HOME must be set: fleet.db is never made in a default folder. Needs Node.js 24 or later"
     run     = {
         [CmdletBinding()] param(
@@ -20,10 +20,10 @@ $HordeCommand = @{
             [ValidateRange(1, 600)][int]$TimeLimitSeconds = 50
         )
         # A flag meant for another verb is refused, never silently ignored (cli/commands/metrics.ps1).
-        # The five sources the sync keeps are taken by sync too; the registry, decisions and lots are not its (sync.mjs).
+        # The six sources the sync keeps (the decisions store among them) are taken by sync too; the registry and lots are not its (sync.mjs).
         if ($Verb -ne "import") {
             $importOnly = @("Ledger", "PrCache", "Changelog", "Cards", "ThrallCard", "Registry", "Decisions", "Lots", "DryRun")
-            if ($Verb -eq "sync") { $importOnly = @($importOnly | Where-Object { @("Ledger", "PrCache", "Changelog", "Cards", "ThrallCard") -cnotcontains $_ }) }
+            if ($Verb -eq "sync") { $importOnly = @($importOnly | Where-Object { @("Ledger", "PrCache", "Changelog", "Cards", "ThrallCard", "Decisions") -cnotcontains $_ }) }
             foreach ($flag in $importOnly) {
                 if ($PSBoundParameters.ContainsKey($flag)) { throw ("-" + $flag + " belongs to db import, not db " + $Verb) }
             }
@@ -55,7 +55,7 @@ $HordeCommand = @{
             . (Join-Path $root "fleet-db\Sync.ps1")
             $syncArgs = @()
             if ($Force) { $syncArgs += "--force" }
-            $sourceFlags = [ordered]@{ "--ledger" = $Ledger; "--pr-cache" = $PrCache; "--changelog" = $Changelog; "--cards" = $Cards; "--thrall-card" = $ThrallCard }
+            $sourceFlags = [ordered]@{ "--ledger" = $Ledger; "--pr-cache" = $PrCache; "--changelog" = $Changelog; "--cards" = $Cards; "--thrall-card" = $ThrallCard; "--decisions" = $Decisions }
             if ($Save) {
                 $syncArgs += "--save"
                 foreach ($f in $sourceFlags.Keys) {
