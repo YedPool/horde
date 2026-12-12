@@ -5,11 +5,11 @@
     Suite  = "test\test-nightly-net.ps1"
     Mutations = @(
         @{ Name = "nodes-mode-uses-the-shared-temp"
-           Find = '& python -m pytest -q -p no:cacheprovider $baseTempArg @nodes'
-           Replace = '& python -m pytest -q -p no:cacheprovider @nodes' }
+           Find = '& $py -m pytest -q -p no:cacheprovider $baseTempArg @nodes'
+           Replace = '& $py -m pytest -q -p no:cacheprovider @nodes' }
         @{ Name = "all-mode-uses-the-shared-temp"
-           Find = '$lines = @(& python -m pytest -q -p no:cacheprovider $baseTempArg --ignore=$Ignore'
-           Replace = '$lines = @(& python -m pytest -q -p no:cacheprovider --ignore=$Ignore' }
+           Find = '$lines = @(& $py -m pytest -q -p no:cacheprovider $baseTempArg --ignore=$Ignore'
+           Replace = '$lines = @(& $py -m pytest -q -p no:cacheprovider --ignore=$Ignore' }
         @{ Name = "basetemp-is-not-unique"
            Find = '("pytest-tmp-" + $PID + "-" + [guid]::NewGuid().ToString("N").Substring(0, 8))'
            Replace = '"pytest-tmp"' }
@@ -19,6 +19,15 @@
         @{ Name = "log-lines-before-the-summary-count-as-tests"
            Find = '$inSummary = $false'
            Replace = '$inSummary = $true' }
+        @{ Name = "venv-is-made-but-the-path-python-runs"
+           Find = '    $py = $vpy'
+           Replace = '    $py = "python"' }
+        @{ Name = "a-failed-pip-install-is-not-71"
+           Find = 'if ($pipCode -ne 0) {'
+           Replace = 'if ($false) {' }
+        @{ Name = "a-venv-that-did-not-come-up-runs-anyway"
+           Find = 'if (-not (Test-Path -LiteralPath $vpy)) { Write-Output ("pytest-wrap: the venv at "'
+           Replace = 'if ($false) { Write-Output ("pytest-wrap: the venv at "' }
         @{ Name = "error-lines-of-the-summary-are-dropped"
            Find = '$l -match ''^(FAILED|ERROR) '''
            Replace = '$l -match ''^FAILED ''' }

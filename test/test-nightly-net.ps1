@@ -604,6 +604,82 @@ try {
     Check ((($o -join "`n") -like "*nightly net 2026-11-04: window open, cutoff 2026-11-05T06:15:00*")) "a start at 01:00 is labelled with the night's date and gets that morning's cutoff"
     $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\NightlyNet.ps1") -Plan -AtTime "2026-11-04T23:30:00" -NoCloseApps -WorkRoot $wr -Repos "Fix/Repo:pytest:main")
     Check ((($o -join "`n") -like "*nightly net 2026-11-04: window open, cutoff 2026-11-05T06:15:00*")) "and a start at 23:30 is the same night with the same cutoff"
+    # T-0564: THE INSTALLER IS THE NET'S THIRD DEFAULT REPO, AND RUNS IN A VENV OF ITS OWN. Its pinned requirements would downgrade psutil
+    # (7.1.3 to 5.9.6) and urllib3 (2.7.0 to 2.5.0) in the shared python Universal runs in (pip install --dry-run, 2026-12-03). The defaults are
+    # read from the tool's own parameter block, so a rename of the repo or a dropped entry is caught here and not on a night.
+    $ntAst = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root "tools\NightlyNet.ps1"), [ref]$null, [ref]$null)
+    $ntParams = @{}
+    foreach ($pa in $ntAst.ParamBlock.Parameters) { if ($null -ne $pa.DefaultValue) { $ntParams[$pa.Name.VariablePath.UserPath] = @($pa.DefaultValue.FindAll({ param($n) $n -is [System.Management.Automation.Language.StringConstantExpressionAst] }, $true) | ForEach-Object { $_.Value }) } }
+    $defRepos = @($ntParams["Repos"])
+    Check ($defRepos -ccontains "OrahVision/installer:pytest:master") ("T-0564: the default -Repos include OrahVision/installer as a pytest repo on master (" + ($defRepos -join ",") + ")")
+    Check (($defRepos -join ",") -ceq "YedPool/horde:horde:main,OrahVision/Orahvision-Universal:pytest:master,OrahVision/installer:pytest:master") ("T-0564: horde first, Universal second, the installer third (" + ($defRepos -join ",") + ")")
+    Check ((@($ntParams["VenvRepos"]) -join ",") -ceq "OrahVision/installer") ("T-0564: the installer, and only it, runs in a venv by default (" + (@($ntParams["VenvRepos"]) -join ",") + ")")
+    # The run order is fewest units first: the installer (2 units) runs before horde (about 488), so the night's cutoff cannot starve it.
+    $ordCounts = @($defRepos | ForEach-Object { if ($_ -like "*:horde:*") { 488 } else { 2 } })
+    $ordIdx = @(Get-HordeNightlyRepoOrder -Counts $ordCounts)
+    $ordNames = @($ordIdx | ForEach-Object { ($defRepos[$_] -split ":")[0] })
+    Check (($ordNames -join ",") -ceq "OrahVision/Orahvision-Universal,OrahVision/installer,YedPool/horde") ("T-0564: by unit count the installer runs before horde, so the cutoff falls on horde (" + ($ordNames -join ",") + ")")
+    $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\NightlyNet.ps1") -Plan -AtTime "2026-10-22T14:00:00" -NoCloseApps -WorkRoot $wr -Repos "Fix/Repo:pytest:main" -VenvRepos "Fix/Repo")
+    Check (($o -join "`n") -like "*PLAN Fix/Repo (pytest)*python: venv *Fix__Repo\venv*") ("T-0564: -Plan names the venv of a venv repo (" + (@($o | Where-Object { $_ -like "*python:*" }) -join " | ") + ")")
+    $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\NightlyNet.ps1") -Plan -AtTime "2026-10-22T14:00:00" -NoCloseApps -WorkRoot $wr -Repos "Fix/Repo:pytest:main")
+    Check (($o -join "`n") -like "*python: the shared python on the PATH*") "T-0564: -Plan says a repo outside -VenvRepos runs in the shared python"
+    # A fake night over the real default specs of the two pytest repos (their origins are local, on master). The real tool hands -Venv to every
+    # pytest-wrap call of a venv repo (all, flake8) and to no other repo's; each repo gets its flake8-critical and pytest-all units, a REPO
+    # section in the report, and a postmerge-net status (a line "no status token" when there is no token file, a POST to its sha when there is).
+    $vn = Join-Path $work "venvargs"; [void][System.IO.Directory]::CreateDirectory($vn)
+    $vGate = Join-Path $vn "gate.ps1"
+    [System.IO.File]::WriteAllText($vGate, @'
+param([string]$Script, [string]$Worktree, [string]$Out, [string]$MinFreeGB, [string]$MinCommitHeadroomGB, [string]$WaitSeconds, [string]$RunSeconds, [string]$ArgsFile)
+$a = @(); if ($ArgsFile -ne "") { $j = [System.IO.File]::ReadAllText($ArgsFile) | ConvertFrom-Json; foreach ($x in $j) { $a += ("" + $x) } }
+Add-Content -LiteralPath (Join-Path $PSScriptRoot "seen.txt") -Value ($Script + " " + ($a -join " "))
+[System.IO.File]::WriteAllText($Out, "")
+$i = [array]::IndexOf($a, "-NodesFile"); if ($i -ge 0) { [System.IO.File]::WriteAllText($a[$i + 1], "`n") }
+Write-Output ("heavy-slot: running " + $Script + " with 5 GB free, output in " + $Out); Write-Output "heavy-slot: released exit=0"; exit 0
+'@)
+    $vSender = Join-Path $vn "sender.ps1"
+    [System.IO.File]::WriteAllText($vSender, 'param([string]$Uri, $Headers, [string]$Body, [int]$TimeoutSeconds)' + "`r`n" + 'Add-Content -LiteralPath (Join-Path $PSScriptRoot "sent.txt") -Value ($Uri + " " + $Body)' + "`r`n")
+    $uniSpec = @($defRepos | Where-Object { $_ -like "OrahVision/Orahvision-Universal:*" })[0]
+    $insSpec = @($defRepos | Where-Object { $_ -like "OrahVision/installer:*" })[0]
+    $vNight = (Get-Date).Date.AddHours(23)
+    $vTips = @{}
+    foreach ($vs in @($uniSpec, $insSpec)) {
+        if ($null -eq $vs) { continue }
+        $vp = $vs -split ":"
+        $vo = Join-Path $vn ("origin-" + ($vp[0] -replace '/', '__'))
+        [void][System.IO.Directory]::CreateDirectory($vo)
+        [void](Git $vo @("init", "-q", "-b", $vp[2])); [System.IO.File]::WriteAllText((Join-Path $vo "a.txt"), "base"); [void](Git $vo @("add", "-A")); [void](Git $vo @("commit", "-q", "-m", "base"))
+        $vTips[$vp[0]] = ("" + @(Git $vo @("rev-parse", "HEAD"))[0]).Trim()
+    }
+    function Invoke-VenvNight {
+        param([string]$Name, [switch]$WithToken)
+        $wrx = Join-Path $vn ("wr-" + $Name); $sec = Join-Path $vn ("secrets-" + $Name); [void][System.IO.Directory]::CreateDirectory($sec)
+        if ($WithToken) { [System.IO.File]::WriteAllText((Join-Path $sec "github-status.orahvision.token"), "PLANTED-VENV-NIGHT-TOKEN") }
+        foreach ($vs in @($uniSpec, $insSpec)) {
+            if ($null -eq $vs) { continue }
+            $vp = $vs -split ":"
+            & git.exe clone -q (Join-Path $vn ("origin-" + ($vp[0] -replace '/', '__'))) (Join-Path $wrx (($vp[0] -replace '/', '__') + "\tree")); if ($LASTEXITCODE -ne 0) { throw "clone failed" }
+        }
+        foreach ($f in @("seen.txt", "sent.txt")) { if (Test-Path -LiteralPath (Join-Path $vn $f)) { Remove-Item -LiteralPath (Join-Path $vn $f) -Force } }
+        $oo = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\NightlyNet.ps1") -AtTime $vNight.ToString("s") -NoTell -BisectReserveMinutes 0 -CoverageFloorPercent 0 -MutexName ("Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N")) -WorkRoot $wrx -HeavySlotScript $vGate -StatusSender $vSender -StatusTokenDir $sec -RunSeconds 60 -LongRunSeconds 60 -Repos ($uniSpec + "," + $insSpec))
+        $seen = @(); if (Test-Path -LiteralPath (Join-Path $vn "seen.txt")) { $seen = @(Get-Content -LiteralPath (Join-Path $vn "seen.txt")) }
+        $sent = @(); if (Test-Path -LiteralPath (Join-Path $vn "sent.txt")) { $sent = @(Get-Content -LiteralPath (Join-Path $vn "sent.txt")) }
+        $rp = Join-Path $wrx ("reports\" + $vNight.ToString("yyyy-MM-dd") + ".txt")
+        return [pscustomobject]@{ code = $LASTEXITCODE; wr = $wrx; seen = $seen; sent = $sent; out = ($oo -join "`n"); log = $(if (Test-Path -LiteralPath (Join-Path $wrx "nightly.log")) { [System.IO.File]::ReadAllText((Join-Path $wrx "nightly.log")) } else { "" }); report = $(if (Test-Path -LiteralPath $rp) { [System.IO.File]::ReadAllText($rp) } else { "" }) }
+    }
+    $vn1 = Invoke-VenvNight -Name "a"
+    $vAll = @($vn1.seen | Where-Object { $_ -like "pytest-wrap.ps1 *" })
+    $vIns = @($vAll | Where-Object { $_ -like ("*-Tree " + (Join-Path $vn1.wr "OrahVision__installer\tree") + " *") })
+    $vUni = @($vAll | Where-Object { $_ -like ("*-Tree " + (Join-Path $vn1.wr "OrahVision__Orahvision-Universal\tree") + " *") })
+    Check ($vn1.code -eq 0) ("T-0564: the fake night over Universal and the installer ends exit 0 (" + $vn1.code + ")")
+    Check (@($vIns | Where-Object { $_ -like "*-Mode flake8*" }).Count -eq 1 -and @($vIns | Where-Object { $_ -like "*-Mode all*" }).Count -eq 1) ("T-0564: the installer's flake8-critical and pytest-all units each ran once (" + ($vIns -join " | ") + ")")
+    Check ($vIns.Count -eq 2 -and @($vIns | Where-Object { $_ -like ("* -Venv " + (Join-Path $vn1.wr "OrahVision__installer\venv")) }).Count -eq 2) ("T-0564: pytest-all and flake8 of the installer both get -Venv <its folder under the work root> (" + ($vIns -join " | ") + ")")
+    Check ($vUni.Count -eq 2 -and @($vUni | Where-Object { $_ -like "*-Venv*" }).Count -eq 0) ("T-0564: and Universal, outside -VenvRepos, gets none: its python is untouched (" + ($vUni -join " | ") + ")")
+    Check ($vn1.log -like "*OrahVision/installer flake8-critical -> green*" -and $vn1.log -like "*OrahVision/installer pytest-all -> green*") "T-0564: the log says both installer units are green"
+    Check ($vn1.report -like "*REPO OrahVision/installer*" -and $vn1.report -like "*REPO OrahVision/Orahvision-Universal*") ("T-0564: the report has a REPO section for the installer and for Universal (" + (@($vn1.report -split "`n" | Where-Object { $_ -like "*REPO *" }) -join " | ") + ")")
+    Check ($vn1.sent.Count -eq 0 -and $vn1.log -like "*postmerge-net OrahVision/installer: no status token: no commit status posted*" -and $vn1.report -like "*postmerge-net OrahVision/installer: no status token: no commit status posted*") ("T-0564: with no token the installer's status says no status token, in the log and the report (" + (@($vn1.log -split "`n" | Where-Object { $_ -like "*postmerge-net*" }) -join " | ") + ")")
+    $vn2 = Invoke-VenvNight -Name "b" -WithToken
+    $vSentIns = @($vn2.sent | Where-Object { $_ -like ("https://api.github.com/repos/OrahVision/installer/statuses/" + $vTips["OrahVision/installer"] + " *") })
+    Check ($vSentIns.Count -eq 1 -and $vSentIns[0] -like '*"context":"postmerge-net"*' -and $vSentIns[0] -like '*"state":"success"*') ("T-0564: with a token the installer's postmerge-net success is posted on its tip (" + ($vn2.sent -join " | ") + ")")
     # A failed night is never silent: a bad -Repos entry is an error, and it ends exit 1 saying FAILED.
     $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\NightlyNet.ps1") -Plan -NoTell -WorkRoot $wr -Repos "not-a-spec" 2>&1)
     Check ($LASTEXITCODE -eq 1 -and (($o -join "`n") -like "*nightly net FAILED*")) ("an error ends exit 1 and says FAILED (" + $LASTEXITCODE + ")")
@@ -783,6 +859,35 @@ Write-Output ("heavy-slot: running " + $Script + " with 5 GB free, output in " +
     Check (@($bts | Where-Object { $_ -like "*pytest-of-*" -or (Split-Path -Parent $_) -ne $btDir }).Count -eq 0 -and $bts.Count -eq 2) ("the basetemp is beside the nodes file, never the shared pytest-of folder (" + ($bts -join ", ") + ")")
     Check ($bts.Count -eq 2 -and $bts[0] -ne $bts[1]) "each run gets a basetemp of its own"
     Check (@(Get-ChildItem -LiteralPath $btDir -Directory).Count -eq 0) "and the wrap leaves no basetemp folder behind"
+    # T-0564: -Venv. The venv's python runs pytest and flake8, never the PATH python; a venv that cannot be made, or an install
+    # that fails, is 71 (the run not done), never green. A stand-in for the venv's python.exe is a copy of whoami.exe: it
+    # refuses every argument with a non-zero exit, so a run that used it ends 1, and a run that used the PATH fake ends 0.
+    $vdir = Join-Path $work "venvwrap"; $vtree = Join-Path $vdir "tree"; $vscripts = Join-Path $vdir "v\Scripts"
+    [void][System.IO.Directory]::CreateDirectory($vtree); [void][System.IO.Directory]::CreateDirectory($vscripts)
+    Copy-Item -LiteralPath (Join-Path $env:SystemRoot "System32\whoami.exe") -Destination (Join-Path $vscripts "python.exe")
+    # The stamp of an install is the sha256 of "requirements:<requirements.txt text>|tools:pytest flake8"; this tree has no requirements.txt.
+    $vSha = [System.Security.Cryptography.SHA256]::Create()
+    $vWant = ([System.BitConverter]::ToString($vSha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes("requirements:|tools:pytest flake8"))) -replace '-', '').ToLowerInvariant()
+    $vStamp = Join-Path $vdir "v\net-requirements.sha256"
+    [System.IO.File]::WriteAllText($vStamp, $vWant)
+    $vNodes = Join-Path $vdir "one.nodes"; [System.IO.File]::WriteAllText($vNodes, "t.py::t`n")
+    if (Test-Path -LiteralPath $argLog) { Remove-Item -LiteralPath $argLog -Force }
+    try {
+        $env:PATH = $fake + ";" + $oldPath
+        $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\nightly\pytest-wrap.ps1") -Tree $vtree -Mode nodes -NodesFile $vNodes -Venv (Join-Path $vdir "v")); $vc1 = $LASTEXITCODE
+        $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\nightly\pytest-wrap.ps1") -Tree $vtree -Mode flake8 -Venv (Join-Path $vdir "v")); $vc2 = $LASTEXITCODE
+        $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\nightly\pytest-wrap.ps1") -Tree $vtree -Mode all -NodesFile (Join-Path $vdir "all.nodes") -Venv (Join-Path $vdir "v")); $vc3 = $LASTEXITCODE
+        $vcalls = @($(if (Test-Path -LiteralPath $argLog) { Get-Content -LiteralPath $argLog } else { @() }))
+        Check ($vc1 -eq 1 -and $vc2 -eq 1 -and $vc3 -ne 0 -and $vcalls.Count -eq 0) ("T-0564: with -Venv, pytest (nodes, all) and flake8 run the venv's python, not the PATH one (exits " + $vc1 + ", " + $vc2 + ", " + $vc3 + "; PATH python called " + $vcalls.Count + " times)")
+        # a stale stamp (requirements changed) runs pip in the venv; the stand-in fails it: 71, and the stamp is not renewed
+        [System.IO.File]::WriteAllText($vStamp, "old")
+        $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\nightly\pytest-wrap.ps1") -Tree $vtree -Mode nodes -NodesFile $vNodes -Venv (Join-Path $vdir "v")); $vc4 = $LASTEXITCODE
+        Check ($vc4 -eq 71 -and ([System.IO.File]::ReadAllText($vStamp)) -ceq "old" -and ($o -join "`n") -like "*pip install into*failed*") ("T-0564: a changed requirements.txt runs pip in the venv; a failed install is 71 and the stamp stays stale (" + $vc4 + ")")
+        # no venv yet: it is made by the PATH python (the fake makes nothing), so no python.exe appears: 71, never green
+        $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\nightly\pytest-wrap.ps1") -Tree $vtree -Mode nodes -NodesFile $vNodes -Venv (Join-Path $vdir "nov")); $vc5 = $LASTEXITCODE
+        $vcalls = @($(if (Test-Path -LiteralPath $argLog) { Get-Content -LiteralPath $argLog } else { @() }))
+        Check ($vc5 -eq 71 -and @($vcalls | Where-Object { $_ -like "-m venv *nov" }).Count -eq 1) ("T-0564: a missing venv is made with the PATH python (-m venv), and one that did not come up is 71 (" + $vc5 + "; " + ($vcalls -join " | ") + ")")
+    } finally { $env:PATH = $oldPath }
     # A NIGHT THAT RAN FEW UNITS IS A FAILURE (2026-11-05: 10 of 476 Horde units, no guards, exit 0). The first rig ran 1 of 7.
     $thinWr = Join-Path $work "thin"
     & git.exe clone -q $horigin (Join-Path $thinWr "Fix__Hord\tree"); if ($LASTEXITCODE -ne 0) { throw "clone failed" }
