@@ -57,5 +57,8 @@
         @{ Name = "home-defaulted"
            Find = 'if ($resolved.source -eq "default") { throw "horde decisions publish needs HORDE_HOME'
            Replace = 'if ($false) { throw "horde decisions publish needs HORDE_HOME' }
+        @{ Name = "store-question-not-brought-over"
+           Find = 'if ($r.code -ne 0 -and $r.err -match ''names question'
+           Replace = 'if ($false -and $r.err -match ''names question' }
     )
 }

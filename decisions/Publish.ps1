@@ -135,7 +135,8 @@ function Invoke-HordeDecisionNode {
     # never made in a default folder. The streams are read through the process API (CONTRIBUTING 12).
     # -FleetHome: a caller that holds its own home (the relay's decisions channel, which reads the lists for the
     # phone) names it and the home is not asked for; the command line leaves it out, as before.
-    param([Parameter(Mandatory = $true)][string[]]$NodeArgs, [string]$FleetHome = "")
+    # -Script: which fleet-db script to run (decisions-cli.mjs; cli.mjs for the store import below).
+    param([Parameter(Mandatory = $true)][string[]]$NodeArgs, [string]$FleetHome = "", [string]$Script = "decisions-cli.mjs")
     $root = Split-Path -Parent $PSScriptRoot
     $hordeHome = $FleetHome
     if ($hordeHome.Trim() -eq "") {
@@ -153,7 +154,7 @@ function Invoke-HordeDecisionNode {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $node.Source
     $quoted = @($NodeArgs | ForEach-Object { '"' + $_ + '"' })
-    $psi.Arguments = '"' + (Join-Path $root "fleet-db\decisions-cli.mjs") + '" ' + ($quoted -join " ")
+    $psi.Arguments = '"' + (Join-Path $root ("fleet-db\" + $Script)) + '" ' + ($quoted -join " ")
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
@@ -202,6 +203,15 @@ function Invoke-HordeDecisionPublishVerb {
     try {
         [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding($false)))
         $r = Invoke-HordeDecisionNode -NodeArgs @("publish", $tmp)
+        # T-0601: add and show read the store (<home>\store\decisions); the question numbers publish links to are fleet.db's
+        # question table in the SAME home, which only `db import` fills (U, 2026-12-11: question 83 added, shown, then
+        # refused). A number fleet.db lacks is therefore brought over from that store by the importer (idempotent: a
+        # second import adds 0 rows), and the publish is tried once more. The folder is the one add and show read.
+        if ($r.code -ne 0 -and $r.err -match 'names question \d+, which is not in the decisions store' -and (Test-Path -LiteralPath (Get-HordeDecisionStoreRoot) -PathType Container)) {
+            $imp = Invoke-HordeDecisionNode -NodeArgs @("import", "--decisions", (Get-HordeDecisionStoreRoot)) -Script "cli.mjs"
+            if ($imp.code -ne 0) { return [pscustomobject]@{ lines = @(); failure = ($r.err + "; bringing the decisions store into fleet.db failed: " + $(if ($imp.err -ne "") { $imp.err } else { "exit code " + $imp.code })) } }
+            $r = Invoke-HordeDecisionNode -NodeArgs @("publish", $tmp)
+        }
     } finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force } }
     if ($r.code -ne 0) { return [pscustomobject]@{ lines = @(); failure = $(if ($r.err -ne "") { $r.err } else { "horde decisions publish stopped with exit code " + $r.code }) } }
     return [pscustomobject]@{ lines = @($r.out); failure = "" }
