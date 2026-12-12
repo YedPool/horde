@@ -99,6 +99,7 @@ function Test-Bracketed {
     # and, unless that is past -Last, one -Step after it. A loop whose step skipped over a boundary - or
     # jumped to it - fails this, whatever the loop's own checks happen to see.
     param($Ticks, $Events, [int]$Step, [int]$Last, [int]$First = 0)
+    if (@($Events).Count -eq 0) { return $false }
     $have = New-Object 'System.Collections.Generic.HashSet[int]'
     foreach ($k in @($Ticks)) { [void]$have.Add([int]$k) }
     foreach ($e in @($Events)) {
@@ -1261,18 +1262,19 @@ Check ((Rang) -eq $before -and @($r.decisions | Where-Object { $_.action -ceq "w
 # A pass every 3 s as in life, run on every step within 15 s of a knock and of the second five minutes
 # after it (when the next is due), and one a minute elsewhere; before the first knock, every one.
 $gave = 0; $hushTicks = New-Object System.Collections.ArrayList; $knockAt = New-Object System.Collections.ArrayList; $hushMarks = New-Object System.Collections.ArrayList
+$hushStep = [int]@($settings.backoffSeconds)[-1]
 $s = 330
 while ($null -ne $s) {
     $was = (Rang)
     $gave += @((Hush $s).entries | Where-Object { $_.kind -ceq "gave-up" }).Count
     [void]$hushTicks.Add($s)
-    if ((Rang) -gt $was) { [void]$knockAt.Add($s); [void]$hushMarks.Add($s); [void]$hushMarks.Add($s + 300) }
+    if ((Rang) -gt $was) { [void]$knockAt.Add($s); [void]$hushMarks.Add($s); [void]$hushMarks.Add($s + $hushStep) }
     if ($knockAt.Count -eq 0) { [void]$hushMarks.Add($s) }
     $s = Get-SimNextTick -At $s -Step 3 -Last 14400 -Marks $hushMarks -Dense 15 -Stride 60
 }
 $asked = (Rang) - $before
 Check ($asked -ge 44 -and $asked -le 48 -and $gave -eq 0 -and @($script:ledger.Values | Where-Object { $_.attempts -ne 0 }).Count -eq 0) ("four hours of silence are ONE knock every five minutes for the whole fleet of three - not one for each - and not one is counted or given up on (" + $asked + " knocks)")
-Check (Test-Bracketed -Ticks $hushTicks -Events (@($knockAt) + @($knockAt | ForEach-Object { $_ + 300 } | Where-Object { $_ -le 14400 })) -Step 3 -Last 14400 -First 330) "BOUNDARIES SAMPLED: the pass before, the pass on and the pass after every knock and every five-minute mark after one were run: a knock a step early or late would be seen"
+Check (Test-Bracketed -Ticks $hushTicks -Events (@($knockAt) + @($knockAt | ForEach-Object { $_ + $hushStep } | Where-Object { $_ -le 14400 })) -Step 3 -Last 14400 -First 330) "BOUNDARIES SAMPLED: the pass before, the pass on and the pass after every knock and every five-minute mark after one were run: a knock a step early or late would be seen"
 $each = @(1, 2, 3 | ForEach-Object { (Rang $_) })
 Check ((($each | Measure-Object -Maximum).Maximum - ($each | Measure-Object -Minimum).Minimum) -le 1) ("and the probe goes round: each of the three was asked as often as the others, within one (" + ($each -join ",") + ")")
 $times = @(Get-HordeMemoryWakerNudges | Where-Object { $_.at -ge (At 330) } | ForEach-Object { $_.at } | Sort-Object)
@@ -1391,7 +1393,7 @@ Check ((Rang) -eq 1) "CONTROL: told eleven, it sends the twelfth"
 # EVERY WAIT OF THE LONG RUNS, PINNED ON ITS OWN, at the second and not by walking to it (T-0607): the long
 # loops above and below visit a boundary and its neighbours, and these say what the boundary is whatever the
 # loops' step - a second short of it nobody is probed, and on it ONE session is.
-foreach ($pin in @(@(0, 300), @(1, 300), @(2, 600), @(3, 1200), @(4, 2400), @(5, 3600), @(11, 3600))) {
+foreach ($pin in @(@(0, 300), @(1, 300), @(2, 600), @(3, 1200), @(4, 2400), @(5, 3600), @(11, 3600), @(12, 21600))) {
     $n = $pin[0]; $w = $pin[1]
     Reset-HordeMemoryWaker; Seat 1; Seat 2; Seat 3
     $held = @{}; $held[(Sid 2)] = New-HordeWakeLedgerRow -Attempts 0 -LastAttemptAt (At (1 - $w)) -LastOutcome "woken" -MailAt (At -60) -ProbeAt (At (1 - $w))
@@ -1401,6 +1403,12 @@ foreach ($pin in @(@(0, 300), @(1, 300), @(2, 600), @(3, 1200), @(4, 2400), @(5,
     $due = @{}; $due[(Sid 2)] = New-HordeWakeLedgerRow -Attempts 0 -LastAttemptAt (At (0 - $w)) -LastOutcome "woken" -MailAt (At -60) -ProbeAt (At (0 - $w))
     $r = Invoke-HordeWakePass -Send -Waker $memory -Now (At 0) -Settings $shippedNow -Ledger $due -Silent -SilentProbes $n
     Check ($early -eq 0 -and (Rang) -eq 1) ("PIN: after " + $n + " probes the wait is " + $w + " s - nobody is probed at " + ($w - 1) + " s, and one session is at " + $w)
+}
+# The very slow probe's six hours, counted from the silence's own time of its last probe instead of the ledger's.
+foreach ($ago in @(21599, 21600)) {
+    Reset-HordeMemoryWaker; Seat 1; Seat 2; Seat 3
+    $r = Invoke-HordeWakePass -Send -Waker $memory -Now (At 0) -Settings $shippedNow -Ledger @{} -Silent -SilentProbes 12 -SilentProbeAt (At (0 - $ago))
+    Check ((Rang) -eq $(if ($ago -eq 21600) { 1 } else { 0 })) ("PIN: the silence's own last-probe time, " + $ago + " s ago, " + $(if ($ago -eq 21600) { "is six hours and one session is probed" } else { "is a second short of six hours and nobody is"}))
 }
 Reset-HordeMemoryWaker
 # THE CAP OF SIX NUDGES FOR ONE MAIL AND THE BACK-OFF BEFORE IT, PINNED ON THEIR OWN: the four-hour hand-over
