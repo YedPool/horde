@@ -234,7 +234,7 @@ try {
     Check ($add3.failure -eq "") "CONTROL: question 3 was added to the store"
     foreach ($f in $q2Files) { Remove-Item -LiteralPath (Join-Path (Get-HordeDecisionStoreRoot) $f) -Force }
     $gap = Publish-List '{"items":[{"questionNumber":3,"text":"Third question?"}]}' $senderG
-    Check ($gap.threw -eq "" -and $gap.failure -like "question 3 could not be brought into fleet.db: *source refused*") ("a store with a gap is named, with the importer's own line (" + $gap.failure + $gap.threw + ")")
+    Check ($gap.threw -eq "" -and $gap.failure -like "question 3 could not be brought into fleet.db: *source refused*nothing imported from it*") ("a store with a gap is named, with the importer's own line (" + $gap.failure + $gap.threw + ")")
     Check ($gap.failure -notlike "*which is not in the decisions store*") "and the false 'not in the decisions store' is not repeated for it"
     $still = Publish-List '{"items":[{"questionNumber":4242,"text":"never asked"}]}' $senderG
     Check ($still.failure -like "*question 4242*" -and $still.failure -like "*could not be brought into fleet.db*") ("CONTROL: with the store unreadable the number is named as not brought over (" + $still.failure + ")")
