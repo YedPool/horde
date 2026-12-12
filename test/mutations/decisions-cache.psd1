@@ -25,6 +25,9 @@
         @{ Name = "own-write-not-forgotten"
            Find = 'if ($null -ne $own) { $own.Remove([System.IO.Path]::GetFileName($recPath)) }'
            Replace = '' }
+        @{ Name = "cache-key-drops-the-folder"
+           Find = '$cacheKey = Get-HordeDecisionRecordCacheKey -Root $Root'
+           Replace = '$cacheKey = "one-for-every-folder"' }
         @{ Name = "nothing-ever-read-twice-is-kept"
            Find = '$script:HordeDecisionRecordCache[$cacheKey] = $seen'
            Replace = '' }

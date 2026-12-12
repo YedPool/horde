@@ -292,9 +292,22 @@ function Confirm-HordeDecisionRecord {
 #     cache holds at most RootsMax folders (it is cleared when a new one would be the one past that), so
 #     a process that opens many stores does not hold them all.
 # What is kept is the parsed record itself, handed out again as it is: no caller changes a record (the
-# fold copies what it keeps), which test/test-decisions-cache.ps1 holds. Not seen: a record rewritten by
-# ANOTHER process to the same size within RACY of an earlier read of it; the store is write-once, so
-# only a person or a crash does that, and the write time then moves on at the next write.
+# fold copies what it keeps), which test/test-decisions-cache.ps1 holds.
+# WHAT THE CACHE CANNOT SEE, exactly (review of PR 543):
+#   - a rewrite by another program that KEEPS the old size AND the old write time: a backup restore,
+#     robocopy /COPY:T, a copy that carries the time over, or a write time set by hand. A file looks
+#     the same, so the cached record is believed. A rewrite that only keeps the size is seen, because the
+#     entry is trusted only once its write time was already older than RACY when it was looked at.
+#   - a file system whose size and write time are coarse or cached: FAT (2 s), exFAT (10 ms), and a
+#     network share, whose client caches file attributes. RACY (100 ms) is right for a local NTFS disk
+#     only. A Horde home on a network share is NOT SUPPORTED by this cache.
+# Neither matters for this store's own writers: it is write-once (a record is written whole into a
+# temporary file and moved to its name, and never opened for writing again), so a name only ever appears
+# with its final content, and the one reuse of a name, after a person deletes the last record, gets a
+# new write time.
+# A CACHED RECORD FILE IS NOT OPENED AGAIN, so a record another process holds open is not reported "busy"
+# for as long as the cache believes it. That is harmless: nothing holds a record open (a record is
+# whole under its name from the moment it exists) and the store is write-once.
 $script:HordeDecisionRecordCache = @{}
 $script:HordeDecisionRecordCacheRootsMax = 32
 $script:HordeDecisionRecordRacyTicks = [long]1000000   # 100 ms in 100 ns ticks

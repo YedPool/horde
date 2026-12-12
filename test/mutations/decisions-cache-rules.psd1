@@ -8,5 +8,8 @@
         @{ Name = "findings-never-remembered"
            Find = 'if (-not $Remember) {'
            Replace = 'if ($true) {' }
+        @{ Name = "findings-remembered-without-remember"
+           Find = 'if (-not $Remember) {'
+           Replace = 'if ($false) {' }
     )
 }

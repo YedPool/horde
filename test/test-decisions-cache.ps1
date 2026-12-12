@@ -203,6 +203,53 @@ Set-WriteTime $p2f $past
 Check ((Get-Titles $f) -ceq "hotel question about sound|julie question about sound") "a record this module wrote over a name it had read is the new one, though size and write time are as before"
 
 Write-Host ""
+Write-Host "--- two homes in one process never see each other's records ---" -ForegroundColor Cyan
+# Same names, same sizes, same write times, different words: the only thing that tells the two stores
+# apart is the folder, so a cache key without the folder would hand one store's record to the other.
+$h1 = New-TestStore
+$h2 = New-TestStore
+foreach ($h in @($h1, $h2)) { $word = "kilo"; if ($h -ceq $h2) { $word = "lima" }; $null = Add-Q $h ($word + " question about sound"); $null = Add-Q $h ($word + " second about sound") }
+foreach ($h in @($h1, $h2)) { foreach ($i in 1, 2) { Set-WriteTime (Join-Path $h ($i.ToString("D10") + ".json")) $past } }
+$sizes = @((Get-Item -LiteralPath (Join-Path $h1 "0000000001.json")).Length, (Get-Item -LiteralPath (Join-Path $h2 "0000000001.json")).Length)
+Check ($sizes[0] -eq $sizes[1]) ("CONTROL: the two homes' first records are the same size (" + ($sizes -join " and ") + ")")
+$t1 = "kilo question about sound|kilo second about sound"
+$t2 = "lima question about sound|lima second about sound"
+$null = Get-Titles $h1
+$null = Get-Titles $h2
+Check ((Get-Titles $h1) -ceq $t1 -and (Get-Titles $h2) -ceq $t2) "each home, read in turn after both were read, lists its own records"
+# One home gets a record, the other loses one, between reads.
+$null = Add-Q $h1 "kilo third about sound"
+Remove-Item -LiteralPath (Join-Path $h2 "0000000002.json") -Force
+Check ((Get-Titles $h1) -ceq ($t1 + "|kilo third about sound")) "the home that got a record lists it, and nothing of the other"
+Check ((Get-Titles $h2) -ceq "lima question about sound") "the home that lost a record no longer lists it, and nothing of the other"
+Check ((Get-Titles $h1) -ceq ($t1 + "|kilo third about sound") -and (Get-Titles $h2) -ceq "lima question about sound") "and so on a second round"
+
+Write-Host ""
+Write-Host "--- the remembered findings: a bad record stays bad, and no -Remember means a fresh check ---" -ForegroundColor Cyan
+$g = New-TestStore
+$null = Add-Q $g "mike question about sound"
+$null = Add-Q $g "nova question about sound"
+$null = Add-Q $g "oscar question about sound"
+Edit-Record $g 2 '"schemaVersion"' '"schemaVersionX"'
+foreach ($i in 1, 2, 3) { Set-WriteTime (Join-Path $g ($i.ToString("D10") + ".json")) $past }
+$null = Get-Unreadable $g
+Reset-Counts
+Check ((Get-Unreadable $g) -ceq "2") "a record that parses but fails its schema is unreadable on a second, warm read"
+Check ((Get-Titles $g) -ceq "mike question about sound|oscar question about sound") "and the records either side of it are listed"
+Check ($script:schemaCalls -eq 0) ("CONTROL: and those warm reads checked nothing again, so it was the remembered findings that said so (" + $script:schemaCalls + " calls)")
+# A caller that does not pass -Remember is always checked afresh, whatever was remembered before: here one
+# hand-built record is changed between two calls so that it becomes invalid.
+$one = [System.IO.File]::ReadAllText((Join-Path $h1 "0000000001.json"), $utf8)
+$ev = ConvertFrom-HordeJson -Text $one
+Check (@(Get-HordeDecisionRecordFindings -Ev $ev -Definitions $defs -Level "envelope").Count -eq 0) "CONTROL: a hand-built record that is valid has no findings"
+$ev.PSObject.Properties.Remove("kind")
+Check (@(Get-HordeDecisionRecordFindings -Ev $ev -Definitions $defs -Level "envelope").Count -gt 0) "the same object, changed to be invalid, is reported by the next call without -Remember"
+$ev2 = ConvertFrom-HordeJson -Text $one
+Check (@(Get-HordeDecisionRecordFindings -Ev $ev2 -Definitions $defs -Level "event" -Remember).Count -eq 0) "CONTROL: a valid stored record has no findings with -Remember"
+$ev2.PSObject.Properties.Remove("kind")
+Check (@(Get-HordeDecisionRecordFindings -Ev $ev2 -Definitions $defs -Level "event").Count -gt 0) "and a call without -Remember on that object ignores what was remembered and finds it invalid"
+
+Write-Host ""
 Write-Host "--- what the cache hands out is what a cold read hands out ---" -ForegroundColor Cyan
 $null = Get-ListJson $a
 $warm = Get-ListJson $a
