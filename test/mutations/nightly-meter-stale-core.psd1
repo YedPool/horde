@@ -14,7 +14,7 @@
            Find = 'if (-not [bool]$st.exists) { return @() }'
            Replace = '' }
         @{ Name = "meter-no-rows-alarms"
-           Find = 'if ($null -eq $st.PSObject.Properties["newest"] -or [long]$st.newest -le 0) { return @() }'
+           Find = 'if ($stamp -le 0) { return @() }'
            Replace = '' }
         @{ Name = "meter-unreadable-is-silent"
            Find = 'if (-not $Read.ok) {'

@@ -805,7 +805,7 @@ function Get-HordeNightlyMeterLines {
     param($Read, [long]$NowMs, [double]$StaleHours = 2)
     if (-not $Read.ok) { return @(ConvertTo-HordeNightlyText ("FLEET METER: its data age could not be read (" + $Read.detail + "), so its scheduled tasks are unchecked")) }
     $st = $null
-    try { $st = $Read.text | ConvertFrom-Json } catch { $st = $null }
+    try { $st = ConvertFrom-HordeJson ("" + $Read.text) } catch { $st = $null }
     if ($null -eq $st -or $null -eq $st.PSObject.Properties["exists"]) { return @("FLEET METER: its data age could not be read (the status answer was not understood), so its scheduled tasks are unchecked") }
     if (-not [bool]$st.exists) { return @() }
     # LIVENESS, NOT ACTIVITY (T-0588): the night reads the meter at about 06:00 to 06:30, the fleet's quietest hours, so the age of the
