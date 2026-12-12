@@ -130,11 +130,53 @@ try {
     $r = Invoke-Db @("sync", "-Ledger", $ledger)
     Check ($r.code -ne 0 -and $r.out -like "*only taken with -Save*") "source paths without -Save are refused (they are saved, not used once)"
     $r = Invoke-Db @("sync", "-Registry", $work)
-    Check ($r.code -ne 0 -and $r.out -like "*-Registry belongs to db import, not db sync*") "the registry, decisions and lots are not the sync's"
+    Check ($r.code -ne 0 -and $r.out -like "*-Registry belongs to db import, not db sync*") "the registry is not the sync's"
+    $r = Invoke-Db @("sync", "-Lots", $work)
+    Check ($r.code -ne 0 -and $r.out -like "*-Lots belongs to db import, not db sync*") "the lots are not the sync's"
+    $r = Invoke-Db @("sync", "-Decisions", $work)
+    Check ($r.code -ne 0 -and $r.out -like "*only taken with -Save*" -and $r.out -notlike "*belongs to db import*") "the decisions store is the sync's, saved like the rest: without -Save it is refused as a source path"
     $r = Invoke-Db @("status", "-Force")
     Check ($r.code -ne 0 -and $r.out -like "*-Force belongs to db sync, not db status*") "-Force on another verb is refused"
     $r = Invoke-Db @("import", "-Save", "-Ledger", $ledger)
     Check ($r.code -ne 0 -and $r.out -like "*-Save belongs to db sync, not db import*") "-Save on import is refused"
+
+    Write-Host ""
+    Write-Host "--- the decisions store is a saved source (T-0610) ---" -ForegroundColor Cyan
+    # Publish refuses a question the database has not seen, so the sync must bring the store in: a record written after the
+    # last sync shows up after the next one. The store here is a folder this suite made (record shape: fleet-db/import.mjs).
+    $store = Join-Path $work "storedecisions"
+    New-Item -ItemType Directory -Path $store | Out-Null
+    function Write-StoreQuestion { param([int]$Seq, [string]$Title)
+        $sec = "{0:D2}" -f $Seq
+        $json = '{"schemaVersion":1,"sequence":' + $Seq + ',"id":"' + $Seq.ToString("x32") + '","kind":"question-added","at":"2026-11-02T10:00:' + $sec + '.1234567Z","actor":"warchief","requestHash":"' + ("f" * 64) + '","data":{"number":' + $Seq + ',"question":{"title":"' + $Title + '","kind":"yes-no","options":[],"parts":[],"whatItIs":"what","yesMeans":"yes","recommendation":"yes.","group":"G","groupNote":"","askedBy":"Orc C","waiting":[],"files":[],"references":[],"needsSecret":false}}}'
+        [System.IO.File]::WriteAllText((Join-Path $store ("{0:D10}.json" -f $Seq)), $json, $utf8)
+    }
+    Write-StoreQuestion -Seq 1 -Title "Ship it?"
+    $r = Invoke-Db @("sync", "-Save", "-Ledger", $ledger, "-Changelog", $changelog, "-Cards", $cards, "-Decisions", $store)
+    Check ($r.code -eq 0 -and $r.out -like "*sync: files ran, *question +1*") ("-Save -Decisions saves the store and the sync imports its question (" + $r.code + ": " + $r.out.Trim() + ")")
+    $saved = [System.IO.File]::ReadAllText((Join-Path (Join-Path $hordeHome "settings") "fleet-db-sync.json")) | ConvertFrom-Json
+    Check ($saved.decisions -ceq $store) "   and the settings file holds the decisions key"
+    Check ((Get-StatusLine "question:") -ceq "question: 1 rows") "   and the question is a row in fleet.db"
+    Write-StoreQuestion -Seq 2 -Title "And this?"
+    $r = Invoke-Db @("sync", "-Force")
+    Check ($r.code -eq 0 -and $r.out -like "*question +1*" -and (Get-StatusLine "question:") -ceq "question: 2 rows") ("a question added to the store after a sync is a row after the next forced sync (" + $r.out.Trim() + ")")
+    # A store with a hole in its sequence is refused whole by the importer (exit 0); the sync line must say so, and the files step still runs.
+    $holeStore = Join-Path $work "storehole"
+    New-Item -ItemType Directory -Path $holeStore | Out-Null
+    $holeRec = [System.IO.File]::ReadAllText((Join-Path $store "0000000002.json"))
+    [System.IO.File]::WriteAllText((Join-Path $holeStore "0000000002.json"), $holeRec, $utf8)
+    $r = Invoke-Db @("sync", "-Save", "-Ledger", $ledger, "-Changelog", $changelog, "-Cards", $cards, "-Decisions", $holeStore)
+    Check ($r.code -eq 0 -and $r.out -like "*sync: files ran*decisions source refused: a gap in the sequence*") ("a store with a gap is named in the sync line, exit 0 (" + $r.code + ": " + $r.out.Trim() + ")")
+    $r = Invoke-Db @("sync", "-Save", "-Ledger", $ledger, "-Changelog", $changelog, "-Cards", $cards, "-Decisions", $store)
+    Check ($r.code -eq 0 -and $r.out -notlike "*refused*") "   and the whole store is accepted again once saved"
+    $settingsFile = Join-Path (Join-Path $hordeHome "settings") "fleet-db-sync.json"
+    $goodSettings = [System.IO.File]::ReadAllText($settingsFile)
+    [System.IO.File]::WriteAllText($settingsFile, ('{"schema":1,"decisions":"' + $store.Replace("\", "\\") + '","lots":"' + $store.Replace("\", "\\") + '"}'), $utf8)
+    $r = Invoke-Db @("sync", "-Force")
+    Check ($r.code -ne 0 -and $r.out -like "*unknown source lots*") "a settings file with an unknown key is still refused"
+    [System.IO.File]::WriteAllText($settingsFile, $goodSettings, $utf8)
+    $r = Invoke-Db @("sync", "-Force")
+    Check ($r.code -eq 0 -and $r.out -like "*sync: files ran*") "the settings with the decisions key are accepted again"
 
     Write-Host ""
     Write-Host "--- one at a time: a held lock skips ---" -ForegroundColor Cyan

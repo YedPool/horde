@@ -138,15 +138,17 @@ test('the sources are never defaulted: a relative path is refused on save and in
   assert.throws(() => readSettings(w.home), /names no source/);
 });
 
-test('arguments: source flags only with --save, none twice, no registry, decisions or lots, nothing unknown', () => {
+test('arguments: source flags only with --save, none twice, no registry or lots, nothing unknown', () => {
   assert.throws(() => parseSyncArgs(['--ledger', 'a']), /only taken with -Save/);
   assert.throws(() => parseSyncArgs(['--save']), /needs at least one of/);
   assert.throws(() => parseSyncArgs(['--save', '--ledger', 'a', '--ledger', 'b']), /given twice/);
   assert.throws(() => parseSyncArgs(['--save', '--ledger']), /needs a path/);
   assert.throws(() => parseSyncArgs(['--save', '--ledger', '--cards']), /needs a path/);
-  for (const flag of ['--registry', '--decisions', '--lots', '--dry-run', '--bogus']) {
+  for (const flag of ['--registry', '--lots', '--dry-run', '--bogus']) {
     assert.throws(() => parseSyncArgs(['--save', '--ledger', 'a', flag, 'x']), /unknown argument/, flag);
   }
+  assert.throws(() => parseSyncArgs(['--save', '--decisions', 'a', '--decisions', 'b']), /given twice/);
+  assert.deepEqual(parseSyncArgs(['--save', '--decisions', 'a']).sources, { decisions: 'a' });
   assert.throws(() => parseSyncArgs(['--note-timeout', 'soon']), /needs the milliseconds/);
   assert.deepEqual(parseSyncArgs(['--force']), { force: true, save: false, sources: {}, noteTimeoutMs: null, snapshot: null, snapshotError: null });
 });
@@ -318,4 +320,58 @@ test('db sync through the cli entry point runs the same step', () => {
   const bad = [];
   assert.equal(main(['sync', 'extra'], w.env, () => {}, (l) => bad.push(l)), 1);
   assert.match(bad.join('\n'), /unknown argument extra/);
+});
+
+// ---- T-0610: the decisions store is a saved source, so a question added to it reaches fleet.db without a hand import.
+function storeRecord(dir, seq, number, title) {
+  fs.mkdirSync(dir, { recursive: true });
+  const rec = {
+    schemaVersion: 1, sequence: seq, id: seq.toString(16).padStart(32, '0'), kind: 'question-added', at: '2026-11-02T10:00:' + String(seq).padStart(2, '0') + '.1234567Z', actor: 'warchief', requestHash: 'f'.repeat(64),
+    data: { number, question: { title, kind: 'yes-no', options: [], parts: [], whatItIs: 'what', yesMeans: 'yes', recommendation: 'yes.', group: 'G', groupNote: '', askedBy: 'Orc C', waiting: [], files: [], references: [], needsSecret: false } },
+  };
+  fs.writeFileSync(path.join(dir, String(seq).padStart(10, '0') + '.json'), JSON.stringify(rec));
+}
+
+test('--save --decisions saves the store folder and the sync imports its questions; a later question follows the next forced sync', () => {
+  const w = world();
+  const store = path.join(tempDir(), 'decisions');
+  storeRecord(store, 1, 1, 'Ship it?');
+  const r = run(w.env, ['--save', '--ledger', w.ledger, '--cards', w.cards, '--decisions', store]);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(JSON.parse(fs.readFileSync(settingsFile(w.home), 'utf8')), { schema: 1, ledger: w.ledger, cards: w.cards, decisions: store });
+  assert.equal(count(w.home, 'question'), 1);
+  storeRecord(store, 2, 2, 'And this?');
+  const skipped = run(w.env, [], T0 + MIN);
+  assert.match(skipped.out, /files skipped/);
+  assert.equal(count(w.home, 'question'), 1, 'CONTROL: inside the pace the new question waits');
+  const forced = run(w.env, ['--force'], T0 + 2 * MIN);
+  assert.equal(forced.code, 0, forced.err);
+  assert.match(forced.out, /question \+1/);
+  assert.equal(count(w.home, 'question'), 2);
+});
+
+test('settings: a decisions key is read, an unknown key is still refused', () => {
+  const w = world();
+  const store = tempDir();
+  fs.mkdirSync(path.dirname(settingsFile(w.home)), { recursive: true });
+  fs.writeFileSync(settingsFile(w.home), JSON.stringify({ schema: 1, decisions: store }));
+  assert.deepEqual(readSettings(w.home), { decisions: store });
+  fs.writeFileSync(settingsFile(w.home), JSON.stringify({ schema: 1, decisions: store, lots: store }));
+  assert.throws(() => readSettings(w.home), /unknown source lots/);
+  assert.ok(SAVE_FORM.includes('-Decisions'), 'the save form lists -Decisions, so nobody saves without it');
+});
+
+test('a decisions store the importer refuses (a gap) is said plainly in the sync line, and the other sources still import', () => {
+  const w = world();
+  const store = path.join(tempDir(), 'decisions');
+  storeRecord(store, 2, 1, 'Gap before me');
+  const r = run(w.env, ['--save', '--ledger', w.ledger, '--cards', w.cards, '--decisions', store]);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /decisions source refused: a gap in the sequence/);
+  assert.equal(count(w.home, 'question'), 0);
+  assert.ok(count(w.home, 'task_event') >= 2, 'the files step still imported the ledger');
+  const again = run(w.env, ['--force'], T0 + MIN);
+  assert.match(again.out, /decisions source refused: a gap in the sequence/, 'said on every run that refuses, not only the first');
+  const clean = run(w.env, ['--save', '--ledger', w.ledger, '--cards', w.cards], T0 + 2 * MIN);
+  assert.doesNotMatch(clean.out, /refused/);
 });
