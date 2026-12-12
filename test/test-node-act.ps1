@@ -14,6 +14,7 @@ $root = Split-Path -Parent $here
 . (Join-Path $root "test\lib\Suite.ps1")
 trap { Register-HordeSuiteError $_; continue }
 . (Join-Path $root "cli\NodeAct.ps1")
+. (Join-Path $root "test\lib\ClockAdvance.ps1")
 
 $aText = [System.IO.File]::ReadAllText((Join-Path $root "test\fixtures\agent-descriptor\agents\harness-a\agent.json"))
 $aText = $aText.Replace('"session.remoteName": { "support": "unverified"', '"session.remoteName": { "support": "yes"')
@@ -1020,9 +1021,9 @@ Check ($wm.ms -le 240000 -and $wm.ms -le 1000 * $worst -and $wm.ms -ge 1000 * $w
 $wide = $db.PSObject.Copy(); $wide.spawnSeconds = 200
 $wm2 = Measure-WorstSpawn -Bounds $wide
 Check ($wm2.ms -gt 240000) ("THE MEASURE CAN FAIL: with a limit of 200 s the same runs go past the hub's 240 s (" + $wm2.ms + " ms, " + $wm2.case + ")")
-$c1 = & $dctx.clock
-Start-Sleep -Milliseconds 30
-Check ((& $dctx.clock) - $c1 -ge 25) "the node's own clock is wall time in milliseconds, so its waits are bounded by the stopwatch"
+# The wait is measured by an independent Stopwatch, not by a 30 ms sleep: Start-Sleep on PS 5.1 can return
+# after one 15.6 ms tick, which failed the old 25 ms floor in the nightly runs of 12-05 and 12-10 (T-0599).
+Check (Test-HordeClockAdvanced -Clock $dctx.clock) "the node's own clock is the monotonic stopwatch in milliseconds: it moves as far as an independent stopwatch over a 50 ms wait, so its waits are bounded by it"
 Check ($rc.note -like "*acts: OFF*no policy file*") ("a node with no policy says, as it starts serving, that it acts on nothing (" + $rc.note + ")")
 Set-Pol 3
 Reset
