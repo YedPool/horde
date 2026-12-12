@@ -8,7 +8,8 @@
 #       [-StatusTokenDir <dir>] [-StatusSender <script, for the suite>] [-StatusApiBase <url, for the suite>]
 #   -Repos entries are OWNER/REPO:KIND:BRANCH, KIND horde (PowerShell suites, in both shells, and the repo-wide guards)
 #   or pytest (the whole pytest run, plus the critical flake8 classes). The default is horde first, then the
-#   Orahvision-Universal repo.
+#   Orahvision-Universal repo, then the OrahVision/installer repo (T-0564). Run order is fewest units first, so the installer's 2 units
+#   run before horde's ~488 and the night's cutoff falls on horde. -VenvRepos names the repos whose python is a venv of their own (default: the installer).
 #
 # THE COMMIT STATUS (T-0562). When a night ran to its report, it posts ONE GitHub commit status per repo on the sha it
 #   tested, context "postmerge-net", state success, failure or error (core Get-HordeNightlyCommitStatus: success only for a
@@ -90,7 +91,8 @@
 # -Plan runs nothing: it prints the window, the repos, the merges since the last run and the units it would run.
 # Windows PowerShell 5.1. ASCII only.
 param(
-    [string[]]$Repos = @("YedPool/horde:horde:main", "OrahVision/Orahvision-Universal:pytest:master"),
+    [string[]]$Repos = @("YedPool/horde:horde:main", "OrahVision/Orahvision-Universal:pytest:master", "OrahVision/installer:pytest:master"),
+    [string[]]$VenvRepos = @("OrahVision/installer"),
     [string]$WorkRoot = "",
     [string]$HordeScript = "",
     [string]$Target = "M",
@@ -142,6 +144,7 @@ $env:GCM_INTERACTIVE = "never"
 
 # powershell -File hands a comma list over as ONE string: split it here.
 $Repos = @($Repos | ForEach-Object { $_ -split "," } | Where-Object { $_.Trim() -ne "" } | ForEach-Object { $_.Trim() })
+$VenvRepos = @($VenvRepos | ForEach-Object { $_ -split "," } | Where-Object { $_.Trim() -ne "" } | ForEach-Object { $_.Trim() })
 $Only = @($Only | ForEach-Object { $_ -split "," } | Where-Object { $_.Trim() -ne "" } | ForEach-Object { $_.Trim() })
 # A run asked for a subset is not a thin night, so a person's -Only or -Limit run neither exits 6 nor alarms the morning.
 if (@($Only).Count -gt 0 -or $Limit -gt 0) { $CoverageFloorPercent = 0 }
@@ -386,6 +389,13 @@ function Get-NightlyVerdict {
     return (Get-HordeNightlyVerdict $Run -AtTip:$AtTip)
 }
 
+function Get-NightlyVenvArgs {
+    # T-0564: the pytest-wrap arguments of a repo that runs in a venv of its own (its folder beside the tree); none for the others, which run in the shared python.
+    param($Ctx)
+    if (@($VenvRepos) -contains $Ctx.repo) { return @("-Venv", (Join-Path $Ctx.dir "venv")) }
+    return @()
+}
+
 function Invoke-NightlyUnit {
     # Run one unit at the checked-out tree: unit ids are "<suite rel path>|ps51", "<suite rel path>|pwsh7",
     # "pytest-node|<node id>" and "flake8-critical". Returns the verdict word of Get-NightlyVerdict ("red" included);
@@ -402,12 +412,12 @@ function Invoke-NightlyUnit {
         return (Get-NightlyVerdict (Invoke-NightlySlot -Script ($rel -replace '/', '\') -Worktree $tree -Tag $Tag -Seconds $Seconds) -AtTip:$AtTip)
     }
     if ($Unit -ceq "flake8-critical") {
-        return (Get-NightlyVerdict (Invoke-NightlySlot -Kind "pytest" -Script "pytest-wrap.ps1" -Worktree $WrapDir -ScriptArgs @("-Tree", $tree, "-Mode", "flake8") -Tag $Tag -Seconds $Seconds) -AtTip:$AtTip)
+        return (Get-NightlyVerdict (Invoke-NightlySlot -Kind "pytest" -Script "pytest-wrap.ps1" -Worktree $WrapDir -ScriptArgs (@("-Tree", $tree, "-Mode", "flake8") + @(Get-NightlyVenvArgs $Ctx)) -Tag $Tag -Seconds $Seconds) -AtTip:$AtTip)
     }
     $node = ($Unit -split '\|', 2)[1]
     $nf = Join-Path $RunDir ((Get-HordeNightlyFileStem $Tag) + ".nodes")
     [System.IO.File]::WriteAllText($nf, $node + "`n")
-    $r = Invoke-NightlySlot -Kind "pytest" -Script "pytest-wrap.ps1" -Worktree $WrapDir -ScriptArgs @("-Tree", $tree, "-Mode", "nodes", "-NodesFile", $nf) -Tag $Tag -Seconds $Seconds
+    $r = Invoke-NightlySlot -Kind "pytest" -Script "pytest-wrap.ps1" -Worktree $WrapDir -ScriptArgs (@("-Tree", $tree, "-Mode", "nodes", "-NodesFile", $nf) + @(Get-NightlyVenvArgs $Ctx)) -Tag $Tag -Seconds $Seconds
     # pytest 4 (usage error: the file is not there) and 5 (nothing collected): the test is not in this commit.
     if (-not $r.timedOut -and ($r.code -eq 4 -or $r.code -eq 5)) { return "absent" }
     return (Get-NightlyVerdict $r -AtTip:$AtTip)
@@ -638,7 +648,7 @@ function Invoke-NightlyUnitQueue {
             # T-0538: pytest-all logs its own verdict line like every other unit (T-0519: nightly.log said nothing when it
             # finished, so a reader could not see that it passed or how long it took). Gate wait included, like the others.
             $pclock = [System.Diagnostics.Stopwatch]::StartNew()
-            $r = Invoke-NightlySlot -Kind "pytest" -Script "pytest-wrap.ps1" -Worktree $WrapDir -ScriptArgs @("-Tree", $Ctx.tree, "-Mode", "all", "-NodesFile", $nf) -Tag ($tag + "-pytest-all") -Seconds $LongRunSeconds
+            $r = Invoke-NightlySlot -Kind "pytest" -Script "pytest-wrap.ps1" -Worktree $WrapDir -ScriptArgs (@("-Tree", $Ctx.tree, "-Mode", "all", "-NodesFile", $nf) + @(Get-NightlyVenvArgs $Ctx)) -Tag ($tag + "-pytest-all") -Seconds $LongRunSeconds
             if ((Test-HordeNightlySlotLost $r) -and -not $Retries -and -not $Ctx.requeued.ContainsKey($u)) { $Ctx.requeued[$u] = $true; $Ctx.later.Add($u); if (Test-HordeNightlyMemoryGiveUp -Gate $r.gate) { $Ctx.memoryLater[$u] = (Get-NightlyFloor $Ctx.kind) }; Write-NightlyNetLine ($Ctx.repo + " " + $u + " gave up waiting for the slot (exit " + $r.code + "): back on the end of the night's queue"); continue }
             $Ctx.pytestDecided = $true
             $nodes = @()
@@ -848,6 +858,7 @@ try {
             Write-Host ("PLAN " + $c.repo + " (" + $c.kind + ") tip " + $c.tip.Substring(0, 8) + " last " + $(if ($c.state.lastTip -eq "") { "none" } else { $c.state.lastTip.Substring(0, 8) }) + ": " + @($c.merges).Count + " merges")
             foreach ($m in $c.merges) { Write-Host ("  merge " + (Format-HordeNightlyMerge -Merge $m) + " [" + $m.source + "]") }
             Write-Host ("  units: " + @(Get-NightlyUnits $c).Count)
+            Write-Host ("  python: " + $(if (@($VenvRepos) -contains $c.repo) { "venv " + (Join-Path $c.dir "venv") + " (requirements.txt installed there, the shared python untouched)" } else { "the shared python on the PATH" }))
             foreach ($n in $c.notes) { Write-Host ("  note: " + $n) }
             $pf = Get-NightlyFloor $c.kind
             Write-Host ("  floor: " + $pf.freeGB.ToString($Inv) + " GB free, " + $pf.commitGB.ToString($Inv) + " GB commit headroom (" + $(if ($pf.night) { "night floor" } else { "day floor: -AtTime is outside 22:00 to 07:00" }) + ")")

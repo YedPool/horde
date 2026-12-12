@@ -17,12 +17,42 @@ param(
     [Parameter(Mandatory = $true)][string]$Tree,
     [Parameter(Mandatory = $true)][ValidateSet("all", "nodes", "flake8")][string]$Mode,
     [string]$NodesFile = "",
-    [string]$Ignore = "backend"
+    [string]$Ignore = "backend",
+    [string]$Venv = ""
 )
 Set-Location -LiteralPath $Tree
 if ($null -eq (Get-Command python -ErrorAction SilentlyContinue)) { Write-Output "pytest-wrap: python is not on the PATH"; exit 71 }
+# T-0564 -Venv: the repo runs in a venv of its own (the installer's pinned psutil and urllib3 would downgrade the shared python Universal
+# runs in). The venv is made once with the PATH python; pytest and flake8 are installed into it with the tree's requirements.txt, and a
+# stamp (the sha256 of that text and the tool list) skips the install on every later call until requirements.txt changes. A venv that
+# cannot be made or an install that fails is 71, the run not done, never green. Nothing here touches the shared python.
+$py = "python"
+if ($Venv -ne "") {
+    $vpy = Join-Path $Venv "Scripts\python.exe"
+    if (-not (Test-Path -LiteralPath $vpy)) {
+        & python -m venv $Venv
+        if (-not (Test-Path -LiteralPath $vpy)) { Write-Output ("pytest-wrap: the venv at " + $Venv + " could not be made"); exit 71 }
+    }
+    $reqFile = Join-Path $Tree "requirements.txt"
+    $reqText = $(if (Test-Path -LiteralPath $reqFile) { [System.IO.File]::ReadAllText($reqFile) } else { "" })
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $want = ([System.BitConverter]::ToString($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes("requirements:" + $reqText + "|tools:pytest flake8"))) -replace '-', '').ToLowerInvariant()
+    $stampFile = Join-Path $Venv "net-requirements.sha256"
+    $have = $(if (Test-Path -LiteralPath $stampFile) { ([System.IO.File]::ReadAllText($stampFile)).Trim() } else { "" })
+    if ($have -cne $want) {
+        $pipArgs = @("-m", "pip", "install", "--disable-pip-version-check", "-q")
+        if ($reqText -ne "") { $pipArgs += @("-r", $reqFile) }
+        $pipArgs += @("pytest", "flake8")
+        $pipOut = @(& $vpy @pipArgs)
+        $pipCode = $LASTEXITCODE
+        $pipOut | ForEach-Object { Write-Output $_ }
+        if ($pipCode -ne 0) { Write-Output ("pytest-wrap: pip install into " + $Venv + " failed (exit " + $pipCode + ")"); exit 71 }
+        [System.IO.File]::WriteAllText($stampFile, $want)
+    }
+    $py = $vpy
+}
 if ($Mode -ceq "flake8") {
-    & python -m flake8 --select=E9,F63,F7,F82 --exclude=.git,node_modules,venv,.venv .
+    & $py -m flake8 --select=E9,F63,F7,F82 --exclude=.git,node_modules,venv,.venv .
     exit $(if ($LASTEXITCODE -eq 0) { 0 } else { 1 })
 }
 if ($NodesFile -eq "") { Write-Output "pytest-wrap: -NodesFile is required (the basetemp goes beside it)"; exit 70 }
@@ -31,12 +61,12 @@ do { $baseTemp = Join-Path $tmpParent ("pytest-tmp-" + $PID + "-" + [guid]::NewG
 $baseTempArg = "--basetemp=" + $baseTemp
 if ($Mode -ceq "nodes") {
     $nodes = @(Get-Content -LiteralPath $NodesFile | Where-Object { $_.Trim() -ne "" })
-    & python -m pytest -q -p no:cacheprovider $baseTempArg @nodes
+    & $py -m pytest -q -p no:cacheprovider $baseTempArg @nodes
     $code = $LASTEXITCODE
     Remove-Item -LiteralPath $baseTemp -Recurse -Force -ErrorAction SilentlyContinue
     exit $code
 }
-$lines = @(& python -m pytest -q -p no:cacheprovider $baseTempArg --ignore=$Ignore --continue-on-collection-errors -rfE)
+$lines = @(& $py -m pytest -q -p no:cacheprovider $baseTempArg --ignore=$Ignore --continue-on-collection-errors -rfE)
 $code = $LASTEXITCODE
 Remove-Item -LiteralPath $baseTemp -Recurse -Force -ErrorAction SilentlyContinue
 $lines | ForEach-Object { Write-Output $_ }
