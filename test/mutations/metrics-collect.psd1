@@ -34,6 +34,9 @@
         @{ Name = "no-deadline-inside-a-file"
            Find = '                if (-not $IncludeLarge) { Set-HordeReadDeadline -At ([datetime]::UtcNow.AddSeconds([Math]::Max(0, $MaxSeconds - $started.Elapsed.TotalSeconds))) }'
            Replace = '' }
+        @{ Name = "deadline-budget-stretched"
+           Find = '[Math]::Max(0, $MaxSeconds - $started.Elapsed.TotalSeconds)'
+           Replace = '[Math]::Max(0, $MaxSeconds + 1000 - $started.Elapsed.TotalSeconds)' }
         @{ Name = "deferred-read-first"
            Find = '        $all = @(@($all | Where-Object { $null -eq $entries[$_.key] -or $entries[$_.key].outcome -ne "deferred" }) + @($all | Where-Object { $null -ne $entries[$_.key] -and $entries[$_.key].outcome -eq "deferred" }))'
            Replace = '' }

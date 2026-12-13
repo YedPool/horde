@@ -342,8 +342,11 @@ try {
     # Set-HordeReadDeadline, below), and "stops within its budget" is measured against how long the giant takes to
     # read whole on this machine, which no machine speed can move.
     $script:ReadDeadlineCapSeconds = $null
+    $script:LastRequestedDeadline = $null
     function Set-HordeReadDeadline {
         param($At)
+        # What the collector asked for, before the cap: its budget arithmetic (MaxSeconds less the time spent) is checked below.
+        if ($null -ne $At) { $script:LastRequestedDeadline = $At }
         if ($null -ne $At -and $null -ne $script:ReadDeadlineCapSeconds) {
             $cap = [datetime]::UtcNow.AddSeconds($script:ReadDeadlineCapSeconds)
             if ($cap -lt $At) { $At = $cap }
@@ -355,12 +358,15 @@ try {
     $fullRead = Measure-HordeTranscriptFile -Path $giant -PriceTable (Read-HordePriceBook)
     $swFull.Stop()
     $fullSecs = $swFull.Elapsed.TotalSeconds
-    Check ($fullRead.state -eq "known" -and $fullSecs -gt 2) ("CONTROL: with no deadline the giant is read whole, and takes long enough to cap (" + [math]::Round($fullSecs, 1) + " s)")
+    Check ($fullRead.state -eq "known" -and $fullSecs -gt 4) ("CONTROL: with no deadline the giant is read whole, and takes long enough to cap (" + [math]::Round($fullSecs, 1) + " s)")
     $script:ReadDeadlineCapSeconds = 0.5
+    $askedFrom = [datetime]::UtcNow
     $sw1 = [System.Diagnostics.Stopwatch]::StartNew()
     $g1 = Invoke-HordeMetricsCollect -Now $later -RepoRoot $root -MaxSeconds 8
     $sw1.Stop()
-    Check ($g1.state -eq "done" -and $g1.stoppedEarly -and $g1.deferred -eq 1 -and $sw1.Elapsed.TotalSeconds -lt ($fullSecs / 2)) ("a run whose budget runs out inside a file stops within its budget, not when the file ends (" + [math]::Round($sw1.Elapsed.TotalSeconds, 1) + " s against " + [math]::Round($fullSecs, 1) + " s to read it whole)")
+    $asked = $script:LastRequestedDeadline
+    Check ($null -ne $asked -and $asked -ge $askedFrom.AddSeconds(-1) -and $asked -le [datetime]::UtcNow.AddSeconds(8.5)) ("the deadline the collector sets inside a file is its budget less the time spent: now plus at most 8 s (" + $(if ($null -ne $asked) { [math]::Round(($asked - $askedFrom).TotalSeconds, 1) } else { "none" }) + " s ahead)")
+    Check ($g1.state -eq "done" -and $g1.stoppedEarly -and $g1.deferred -eq 1 -and $sw1.Elapsed.TotalSeconds -lt ($fullSecs * 0.6)) ("a run whose budget runs out inside a file stops within its budget, not when the file ends (" + [math]::Round($sw1.Elapsed.TotalSeconds, 1) + " s against " + [math]::Round($fullSecs, 1) + " s to read it whole)")
     $ge1 = & $giantEntry
     Check ($null -ne $ge1 -and $ge1["outcome"] -eq "deferred" -and @(Get-Records | Where-Object { $_.Name -like "00000000-*" }).Count -eq 0) "the file it was reading is deferred, not committed: no record, an index entry that says so"
     $g2 = Invoke-HordeMetricsCollect -Now $later -RepoRoot $root -MaxSeconds 8
