@@ -17,8 +17,14 @@
            Find = '$hit.settled -and $hit.size -eq $size -and $hit.ticks -eq $ticks)'
            Replace = '$hit.settled -and $hit.size -eq $size)' }
         @{ Name = "fresh-file-trusted"
-           Find = 'settled = (($now - $ticks) -gt $script:HordeDecisionRecordRacyTicks)'
+           Find = 'settled = (($now - $ticks) -gt $RacyTicks)'
            Replace = 'settled = $true' }
+        @{ Name = "racy-window-not-converted-to-ticks"
+           Find = '$racyTicks = [long](Get-HordeDecisionSetting -Name "decisions.store.cacheRacyMs") * [long]10000'
+           Replace = '$racyTicks = [long](Get-HordeDecisionSetting -Name "decisions.store.cacheRacyMs")' }
+        @{ Name = "folder-limit-ignored"
+           Find = '-ge $cacheMaxFolders) { $script:HordeDecisionRecordCache = @{} }'
+           Replace = '-ge 1000000) { $script:HordeDecisionRecordCache = @{} }' }
         @{ Name = "unreadable-record-kept-as-read"
            Find = 'if ($size -ge 0 -and $read.kind -ceq "ok") {'
            Replace = 'if ($size -ge 0) {' }

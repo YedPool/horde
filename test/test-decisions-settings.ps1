@@ -175,6 +175,8 @@ foreach ($file in $moduleFiles) {
             $left = "$($assign.Left)"
             $right = $assign.Right
             if ($right -is [System.Management.Automation.Language.CommandExpressionAst]) { $right = $right.Expression }
+            # A number behind a cast ([long]1000000) is the same buried number (T-0620: PR 543's racy window hid so).
+            if ($right -is [System.Management.Automation.Language.ConvertExpressionAst]) { $right = $right.Child }
             if ($left -clike '$script:*' -and $right -is [System.Management.Automation.Language.ConstantExpressionAst] -and $right.Value -isnot [string] -and $right.Value -isnot [bool]) { [void]$buried.Add($file.Name + ": " + "$assign") }
         }
     }
@@ -187,13 +189,14 @@ Check (@($tableNames | Where-Object { $askedNames -cnotcontains $_ }).Count -eq 
 Check ($buried.Count -eq 0) ("neither the store nor the operations assigns a number to a variable of its own (" + ($buried -join " | ") + ")")
 # CONTROL: the same search does find a number assigned in code, in a file of this suite's own.
 $planted = Join-Path $script:work "planted.ps1"
-[System.IO.File]::WriteAllText($planted, '$script:HordePlantedWaitMs = 50' + "`r`n" + '$script:HordePlantedName = "text"' + "`r`n" + '$script:HordePlantedList = @(1, 2)', $utf8)
+[System.IO.File]::WriteAllText($planted, '$script:HordePlantedWaitMs = 50' + "`r`n" + '$script:HordePlantedName = "text"' + "`r`n" + '$script:HordePlantedList = @(1, 2)' + "`r`n" + '$script:HordePlantedTicks = [long]1000000', $utf8)
 $tokens = $null; $errors = $null
 $plantedAst = [System.Management.Automation.Language.Parser]::ParseFile($planted, [ref]$tokens, [ref]$errors)
 $plantedHits = @($plantedAst.FindAll({ param($node) $node -is [System.Management.Automation.Language.AssignmentStatementAst] }, $true) | Where-Object {
     $r = $_.Right; if ($r -is [System.Management.Automation.Language.CommandExpressionAst]) { $r = $r.Expression }
+    if ($r -is [System.Management.Automation.Language.ConvertExpressionAst]) { $r = $r.Child }
     "$($_.Left)" -clike '$script:*' -and $r -is [System.Management.Automation.Language.ConstantExpressionAst] -and $r.Value -isnot [string] -and $r.Value -isnot [bool] })
-Check ($plantedHits.Count -eq 1 -and "$($plantedHits[0])" -clike '*HordePlantedWaitMs = 50') ("CONTROL: the search finds a number assigned in code, and only the number (" + $plantedHits.Count + ")")
+Check ($plantedHits.Count -eq 2 -and "$($plantedHits[0])" -clike '*HordePlantedWaitMs = 50' -and "$($plantedHits[1])" -clike '*HordePlantedTicks = [[]long]1000000') ("CONTROL: the search finds a number assigned in code, bare or behind a cast, and only the numbers (" + $plantedHits.Count + ")")
 
 } finally {
     $env:HORDE_HOME = $keepHome
