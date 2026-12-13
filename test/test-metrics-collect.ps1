@@ -335,10 +335,38 @@ try {
     }
     $smallsRecorded = { @(Get-Records | Where-Object { $_.Name -like "c0000000-*" }).Count }
     $giantEntry = { $ix = Get-Index; $k = @($ix["entries"].Keys | Where-Object { $_ -like "*/00000000-0000-4000-8000-000000000000.jsonl" }); if ($k.Count -eq 1) { $ix["entries"][$k[0]] } else { $null } }
+    # THE BUDGET IS MADE TO RUN OUT INSIDE THE GIANT ON ANY MACHINE (T-0621). With "5,000 responses against 8 s"
+    # the giant was only just over budget on this box: the 12-12 nightly (PowerShell 7) read it whole inside 8 s,
+    # recorded it, and six checks after this one failed, while a run on the same commit at 09:07 on 12-13 deferred
+    # it at 8.4 s. So the read deadline the collector sets is capped to 0.5 s from now (a seam: this suite's own
+    # Set-HordeReadDeadline, below), and "stops within its budget" is measured against how long the giant takes to
+    # read whole on this machine, which no machine speed can move.
+    $script:ReadDeadlineCapSeconds = $null
+    $script:LastRequestedDeadline = $null
+    function Set-HordeReadDeadline {
+        param($At)
+        # What the collector asked for, before the cap: its budget arithmetic (MaxSeconds less the time spent) is checked below.
+        if ($null -ne $At) { $script:LastRequestedDeadline = $At }
+        if ($null -ne $At -and $null -ne $script:ReadDeadlineCapSeconds) {
+            $cap = [datetime]::UtcNow.AddSeconds($script:ReadDeadlineCapSeconds)
+            if ($cap -lt $At) { $At = $cap }
+        }
+        $script:HordeReadDeadline = $At
+        $script:HordeReadDeadlineHit = $false
+    }
+    $swFull = [System.Diagnostics.Stopwatch]::StartNew()
+    $fullRead = Measure-HordeTranscriptFile -Path $giant -PriceTable (Read-HordePriceBook)
+    $swFull.Stop()
+    $fullSecs = $swFull.Elapsed.TotalSeconds
+    Check ($fullRead.state -eq "known" -and $fullSecs -gt 4) ("CONTROL: with no deadline the giant is read whole, and takes long enough to cap (" + [math]::Round($fullSecs, 1) + " s)")
+    $script:ReadDeadlineCapSeconds = 0.5
+    $askedFrom = [datetime]::UtcNow
     $sw1 = [System.Diagnostics.Stopwatch]::StartNew()
     $g1 = Invoke-HordeMetricsCollect -Now $later -RepoRoot $root -MaxSeconds 8
     $sw1.Stop()
-    Check ($g1.state -eq "done" -and $g1.stoppedEarly -and $sw1.Elapsed.TotalSeconds -lt 40) ("a run whose budget runs out inside a file stops within its budget, not when the file ends (" + [math]::Round($sw1.Elapsed.TotalSeconds) + " s for an 8 s budget)")
+    $asked = $script:LastRequestedDeadline
+    Check ($null -ne $asked -and $asked -ge $askedFrom.AddSeconds(-1) -and $asked -le [datetime]::UtcNow.AddSeconds(8.5)) ("the deadline the collector sets inside a file is its budget less the time spent: now plus at most 8 s (" + $(if ($null -ne $asked) { [math]::Round(($asked - $askedFrom).TotalSeconds, 1) } else { "none" }) + " s ahead)")
+    Check ($g1.state -eq "done" -and $g1.stoppedEarly -and $g1.deferred -eq 1 -and $sw1.Elapsed.TotalSeconds -lt ($fullSecs * 0.6)) ("a run whose budget runs out inside a file stops within its budget, not when the file ends (" + [math]::Round($sw1.Elapsed.TotalSeconds, 1) + " s against " + [math]::Round($fullSecs, 1) + " s to read it whole)")
     $ge1 = & $giantEntry
     Check ($null -ne $ge1 -and $ge1["outcome"] -eq "deferred" -and @(Get-Records | Where-Object { $_.Name -like "00000000-*" }).Count -eq 0) "the file it was reading is deferred, not committed: no record, an index entry that says so"
     $g2 = Invoke-HordeMetricsCollect -Now $later -RepoRoot $root -MaxSeconds 8
@@ -368,6 +396,7 @@ try {
     # ...and a person can read it whole: -IncludeLarge has no budget, because a person is waiting for it.
     for ($k = 0; $k -lt 4; $k++) { $ge = & $giantEntry; if ($ge["outcome"] -eq "tooLarge") { break }; $null = Invoke-HordeMetricsCollect -Now $later -RepoRoot $root -MaxSeconds 8 }
     Check ((& $giantEntry)["outcome"] -eq "tooLarge") "CONTROL: it is too large again"
+    $script:ReadDeadlineCapSeconds = $null
     $g6 = Invoke-HordeMetricsCollect -Now $later -RepoRoot $root -MaxSeconds 8 -IncludeLarge
     $ge6 = & $giantEntry
     Check ($g6.state -eq "done" -and $null -ne $ge6 -and $ge6["outcome"] -eq "recorded" -and @(Get-Records | Where-Object { $_.Name -like "00000000-*" }).Count -eq 1) ("with -IncludeLarge it is read whole, past the budget, and recorded (state " + $g6.state + ", read " + $g6.read + ", recorded " + $g6.recorded + ", failed " + $g6.failed + ", outcome " + $(if ($ge6) { $ge6["outcome"] + " " + $ge6["reason"] } else { "none" }) + ")")
