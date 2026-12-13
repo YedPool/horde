@@ -31,7 +31,7 @@ Set-StrictMode -Version Latest
 $work = Join-Path ([System.IO.Path]::GetTempPath()) ("horde-cf-teardown-test-" + [guid]::NewGuid().ToString("N").Substring(0, 12))
 [void][System.IO.Directory]::CreateDirectory($work)
 $holders = New-Object System.Collections.ArrayList
-$badNames = @()
+$badNames = New-Object System.Collections.ArrayList
 Add-Type -TypeDefinition @"
 using System;
 using System.IO;
@@ -47,7 +47,9 @@ public sealed class HordeTeardownTimers {
 function New-Held {
     # A folder with a file in it that is held open without sharing: { dir; stream }.
     param([string]$Name)
-    $dir = Join-Path $work $Name
+    # Directly under the temp folder with a suite-folder name: the removal refuses anything else.
+    $dir = Join-Path ([System.IO.Path]::GetTempPath()) ("horde-cf-teardown-held-" + $Name + "-" + [guid]::NewGuid().ToString("N").Substring(0, 12))
+    [void]$badNames.Add($dir)
     [void][System.IO.Directory]::CreateDirectory((Join-Path $dir "state"))
     $fs = New-Object System.IO.FileStream((Join-Path $dir "state\held.sqlite"), [System.IO.FileMode]::Create, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
     [void]$holders.Add($fs)
@@ -90,13 +92,13 @@ try {
     [void][System.IO.Directory]::CreateDirectory($nested)
     $badLeaf = Join-Path $tempRoot ("horde-teardown-badleaf-" + [guid]::NewGuid().ToString("N").Substring(0, 12))
     [void][System.IO.Directory]::CreateDirectory($badLeaf)
-    $badNames += $badLeaf
+    [void]$badNames.Add($badLeaf)
     $r4 = Remove-HordeCloudflareRelayWork -Path $nested -WaitMs 500
     Check ($r4.state -ceq "unknown" -and (Test-Path -LiteralPath $nested)) "a horde-cf- folder that is not directly under the temp folder is refused and kept"
     $r5 = Remove-HordeCloudflareRelayWork -Path $badLeaf -WaitMs 500
     Check ($r5.state -ceq "unknown" -and (Test-Path -LiteralPath $badLeaf)) "a folder under the temp folder with another name is refused and kept"
-    $r6 = Remove-HordeCloudflareRelayWork -Path "" -WaitMs 500
-    Check ($r6.state -ceq "unknown") "an empty path is refused"
+    $r6 = Remove-HordeCloudflareRelayWork -Path "   " -WaitMs 500
+    Check ($r6.state -ceq "unknown") "a blank path is refused"
     $r7 = Remove-HordeCloudflareRelayWork -Path $tempRoot -WaitMs 500
     Check ($r7.state -ceq "unknown" -and (Test-Path -LiteralPath $tempRoot)) "the temp folder itself is refused and kept"
     $ownName = Split-Path -Leaf $work
@@ -148,7 +150,7 @@ try {
 
 } finally {
     foreach ($fs in @($holders)) { try { $fs.Dispose() } catch { } }
-    foreach ($b in @($badNames)) { if ($b -like "*horde-teardown-badleaf-*" -and (Test-Path -LiteralPath $b)) { Remove-Item -LiteralPath $b -Recurse -Force -ErrorAction SilentlyContinue } }
+    foreach ($b in @($badNames)) { if (($b -like "*horde-teardown-badleaf-*" -or $b -like "*horde-cf-teardown-held-*") -and (Test-Path -LiteralPath $b)) { Remove-Item -LiteralPath $b -Recurse -Force -ErrorAction SilentlyContinue } }
     if ($work -like "*horde-cf-teardown-test-*" -and (Test-Path -LiteralPath $work)) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
