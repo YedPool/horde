@@ -308,9 +308,10 @@ function Confirm-HordeDecisionRecord {
 # A CACHED RECORD FILE IS NOT OPENED AGAIN, so a record another process holds open is not reported "busy"
 # for as long as the cache believes it. That is harmless: nothing holds a record open (a record is
 # whole under its name from the moment it exists) and the store is write-once.
+# RACY and RootsMax are settings (decisions/settings.json): decisions.store.cacheRacyMs (100) and
+# decisions.store.cacheMaxFolders (32). Get-HordeDecisionRecords asks for each ONCE per folder read, never
+# once per record: a setting is read from its file every time it is asked for.
 $script:HordeDecisionRecordCache = @{}
-$script:HordeDecisionRecordCacheRootsMax = 32
-$script:HordeDecisionRecordRacyTicks = [long]1000000   # 100 ms in 100 ns ticks
 
 function Get-HordeDecisionRecordCacheKey {
     param([Parameter(Mandatory = $true)][string]$Root)
@@ -321,7 +322,8 @@ function Read-HordeDecisionRecordCached {
     # Read-HordeDecisionRecordFile, or what this process read of the file before when it still looks the
     # same. -Known is the folder's entries from the last read of it (or $null), -Seen the table of the
     # entries this read keeps.
-    param([Parameter(Mandatory = $true)][string]$Path, [Parameter(Mandatory = $true)][string]$Key, $Known, [Parameter(Mandatory = $true)]$Seen)
+    # -RacyTicks is decisions.store.cacheRacyMs in 100 ns ticks, worked out once by the caller.
+    param([Parameter(Mandatory = $true)][string]$Path, [Parameter(Mandatory = $true)][string]$Key, $Known, [Parameter(Mandatory = $true)]$Seen, [Parameter(Mandatory = $true)][long]$RacyTicks)
     $now = [datetime]::UtcNow.Ticks
     $size = [long]-1
     $ticks = [long]-1
@@ -335,7 +337,7 @@ function Read-HordeDecisionRecordCached {
     }
     $read = Read-HordeDecisionRecordFile -Path $Path
     if ($size -ge 0 -and $read.kind -ceq "ok") {
-        $Seen[$Key] = @{ size = $size; ticks = $ticks; settled = (($now - $ticks) -gt $script:HordeDecisionRecordRacyTicks); read = $read }
+        $Seen[$Key] = @{ size = $size; ticks = $ticks; settled = (($now - $ticks) -gt $RacyTicks); read = $read }
     }
     return $read
 }
@@ -404,6 +406,8 @@ function Get-HordeDecisionRecords {
     $namePattern = Get-HordeDecisionStoreNamePattern
     $digits = Get-HordeDecisionSequenceDigits
     $maxGap = Get-HordeDecisionSetting -Name "decisions.store.maxGap"
+    $racyTicks = [long](Get-HordeDecisionSetting -Name "decisions.store.cacheRacyMs") * [long]10000
+    $cacheMaxFolders = Get-HordeDecisionSetting -Name "decisions.store.cacheMaxFolders"
     $strays = New-Object System.Collections.ArrayList
     $numbered = New-Object 'System.Collections.Generic.List[long]'
     foreach ($full in $names) {
@@ -443,12 +447,12 @@ function Get-HordeDecisionRecords {
             if ($gap -gt 1) { $why = "records " + ($last + 1) + " to " + ($seq - 1) + " (" + $gap + " of them) are not in the store folder, though a later record is: they were deleted" }
             [void]$records.Add([pscustomobject]@{ sequence = ($last + 1); span = $gap; file = (Get-HordeDecisionRecordName -Sequence ($last + 1)); kind = "missing"; data = $null; reason = $why })
         }
-        $read = Read-HordeDecisionRecordCached -Path (Join-Path $Root $leaf) -Key $leaf -Known $known -Seen $seen
+        $read = Read-HordeDecisionRecordCached -Path (Join-Path $Root $leaf) -Key $leaf -Known $known -Seen $seen -RacyTicks $racyTicks
         [void]$records.Add([pscustomobject]@{ sequence = $seq; span = [long]1; file = $leaf; kind = $read.kind; data = $read.data; reason = $read.reason })
         $last = $seq
     }
     # Only what this read listed is kept: a deleted record drops out here.
-    if (-not $script:HordeDecisionRecordCache.ContainsKey($cacheKey) -and $script:HordeDecisionRecordCache.Count -ge $script:HordeDecisionRecordCacheRootsMax) { $script:HordeDecisionRecordCache = @{} }
+    if (-not $script:HordeDecisionRecordCache.ContainsKey($cacheKey) -and $script:HordeDecisionRecordCache.Count -ge $cacheMaxFolders) { $script:HordeDecisionRecordCache = @{} }
     $script:HordeDecisionRecordCache[$cacheKey] = $seen
     return [pscustomobject]@{ state = "ok"; reason = ""; last = $last; records = @($records); strays = @($strays) }
 }

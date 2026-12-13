@@ -25,6 +25,16 @@ $script:work = Join-Path $env:TEMP ("horde-decisions-cache-test-" + [guid]::NewG
 New-Item -ItemType Directory -Path $script:work | Out-Null
 $script:n = 0
 $utf8 = New-Object System.Text.UTF8Encoding($false)
+# The cache's two numbers are settings (T-0620), read from <home>\settings\decisions.json: this suite's own
+# home, so no real override file can change what it proves. Put back at the end.
+$keepHome = $env:HORDE_HOME
+$env:HORDE_HOME = (Join-Path $script:work "settings-home")
+$overridePath = Join-Path $env:HORDE_HOME "settings\decisions.json"
+function Set-CacheOverride {
+    param([string]$Values)
+    New-Item -ItemType Directory -Path (Split-Path -Parent $overridePath) -Force | Out-Null
+    [System.IO.File]::WriteAllText($overridePath, ('{"schemaVersion":1,"values":{' + $Values + '}}'), $utf8)
+}
 
 # THE SEAM: two stand-ins that count and pass on. Defined after the dot-sourcing, in the scope the
 # module's functions are called from, so they are the ones called. A call to either is a re-check or a
@@ -268,7 +278,67 @@ $null = ConvertTo-HordeDecisionState -Records $loaded.records -Definitions $defs
 $after = ConvertTo-Json -InputObject @($loaded.records | ForEach-Object { $_.data }) -Depth 30 -Compress
 Check ($before -ceq $after) "folding the records into a list writes nothing into a record's data"
 
+Write-Host ""
+Write-Host "--- the two numbers of the cache are settings, and each one is obeyed ---" -ForegroundColor Cyan
+# Records written a long time ago, so only the setting under test decides whether they are believed.
+$longAgo = [datetime]::UtcNow.AddSeconds(-30)
+function New-OldStore {
+    param([string]$Word)
+    $s = New-TestStore
+    $null = Add-Q $s ($Word + " question about sound")
+    Set-WriteTime (Join-Path $s "0000000001.json") $longAgo
+    return $s
+}
+# THE FOLDER LIMIT. With 2: two stores are remembered, a third makes the process forget them all.
+Set-CacheOverride '"decisions.store.cacheMaxFolders":2'
+$s1 = New-OldStore "papa"
+$s2 = New-OldStore "quebec"
+$s3 = New-OldStore "romeo"
+$null = Get-Titles $s1
+$null = Get-Titles $s2
+Reset-Counts
+$null = Get-Titles $s1
+Check ($script:fileReads -eq 0) ("CONTROL: with a limit of 2 folders, two folders read before are remembered (" + $script:fileReads + " reads)")
+$null = Get-Titles $s3
+Reset-Counts
+Check ((Get-Titles $s2) -ceq "quebec question about sound") "a folder read before the limit was passed is still listed right"
+Check ($script:fileReads -ge 1) ("and was forgotten when the third folder came past the limit of 2, so it was read again (" + $script:fileReads + " reads)")
+# The same three folders with the shipped limit of 32: nothing is forgotten.
+Remove-Item -LiteralPath $overridePath -Force
+$null = Get-Titles $s1
+$null = Get-Titles $s2
+$null = Get-Titles $s3
+Reset-Counts
+$null = Get-Titles $s1
+$null = Get-Titles $s2
+Check ($script:fileReads -eq 0) ("CONTROL: with no override the limit is 32, and three folders are all remembered (" + $script:fileReads + " reads)")
+# THE RACY WINDOW. A record last written 30 seconds ago is believed with the shipped 100 ms and is not
+# believed inside a window of 60000 ms, whatever it looks like.
+$r = New-OldStore "sierra"
+$null = Get-Titles $r
+Reset-Counts
+$null = Get-Titles $r
+Check ($script:fileReads -eq 0) ("CONTROL: with the shipped 100 ms, a record written 30 seconds ago is believed (" + $script:fileReads + " reads)")
+# Whether a record is believed is worked out when it is read, so each window gets a store of its own.
+Set-CacheOverride '"decisions.store.cacheRacyMs":60000'
+$r2 = New-OldStore "tango"
+$null = Get-Titles $r2
+Reset-Counts
+$null = Get-Titles $r2
+Check ($script:fileReads -eq 1) ("with a window of 60000 ms, a record of the same age is too fresh to believe and is read again (" + $script:fileReads + " reads)")
+Set-CacheOverride '"decisions.store.cacheRacyMs":0'
+$r3 = New-OldStore "uniform"
+$null = Get-Titles $r3
+Reset-Counts
+$null = Get-Titles $r3
+Check ($script:fileReads -eq 0) ("with a window of 0 ms, a record of that age is believed (" + $script:fileReads + " reads)")
+# A setting outside its range refuses the whole override: nothing is read as the default in its place.
+Set-CacheOverride '"decisions.store.cacheMaxFolders":0'
+Check (Throws { Get-HordeDecisionRecords -Root $r } "cacheMaxFolders") "a limit of 0 folders is refused by name, not read as the default"
+Remove-Item -LiteralPath $overridePath -Force
+
 } finally {
+    $env:HORDE_HOME = $keepHome
     if ((Split-Path -Leaf $script:work) -match '\Ahorde-decisions-cache-test-[0-9a-f]{32}\z' -and (Test-Path -LiteralPath $script:work)) { Remove-Item -LiteralPath $script:work -Recurse -Force }
 }
 Check (-not (Test-Path -LiteralPath $script:work)) "the suite's temp folder is removed"
