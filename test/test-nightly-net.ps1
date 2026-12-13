@@ -91,7 +91,8 @@ Check ($sp.line -like "*pwsh MISSING*" -and $sp.line -cmatch '^[\x20-\x7E]+$' -a
 $spCalls.Clear()
 $spBoth = Get-HordeNightlySpawnTiming -Shells @(@{ name = "powershell"; exe = $spReal }, @{ name = "pwsh"; exe = $spReal }) -HordeScript "C:\h\horde.ps1" -Spawner $spOk -BuildReader $spBuild
 Check ($spCalls.Count -eq 50 -and $spBoth.line -like "*pwsh bare median*" -and $spBoth.line -notlike "*MISSING*") ("both shells: 50 spawns, both in the line (" + $spCalls.Count + ")")
-$spBad = Get-HordeNightlySpawnTiming -Shells $spShells -HordeScript "C:\h\horde.ps1" -Spawner { param($Exe, $ArgList) throw "spawn blew up" } -BuildReader $spBuild
+$spBad = [pscustomobject]@{ ok = $null; line = "THREW" }
+try { $spBad = Get-HordeNightlySpawnTiming -Shells $spShells -HordeScript "C:\h\horde.ps1" -Spawner { param($Exe, $ArgList) throw "spawn blew up" } -BuildReader $spBuild } catch { $spBad = [pscustomobject]@{ ok = $null; line = "THREW: " + $_.Exception.Message } }
 Check ($spBad.ok -eq $false -and $spBad.line -like "SPAWN TIMING*not measured*spawn blew up*") ("a spawner that throws never throws out of the timing, it says so in one line (" + $spBad.line + ")")
 $spNb = Get-HordeNightlySpawnTiming -Shells $spShells -HordeScript "C:\h\horde.ps1" -Spawner $spOk -BuildReader { throw "no registry" }
 Check ($spNb.ok -eq $true -and $spNb.line -like "SPAWN TIMING build unknown:*") ("an unreadable build still times the spawns (" + $spNb.line + ")")
