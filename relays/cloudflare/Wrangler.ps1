@@ -309,25 +309,70 @@ function Start-HordeCloudflareRelayDev {
     return (New-HordeUnknown -Reason ("wrangler dev did not answer within " + $script:HordeCloudflareRelayDevReadyMs + " ms"))
 }
 
+function Get-HordeCloudflareRelayChildren {
+    # The processes below a process we started, as handles (a handle cannot be mistaken for a process that
+    # reused the id): the dev host's runtime and its helpers. Found by parent id, never by name.
+    param([int]$RootId)
+    $found = @()
+    try {
+        $all = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, ParentProcessId)
+        $queue = New-Object System.Collections.Queue
+        $queue.Enqueue($RootId)
+        $seen = @{}
+        while ($queue.Count -gt 0) {
+            $parent = [int]$queue.Dequeue()
+            foreach ($c in @($all | Where-Object { [int]$_.ParentProcessId -eq $parent })) {
+                $id = [int]$c.ProcessId
+                if ($seen.ContainsKey($id)) { continue }
+                $seen[$id] = $true
+                $queue.Enqueue($id)
+                try { $found += [System.Diagnostics.Process]::GetProcessById($id) } catch { }
+            }
+        }
+    } catch { }
+    return $found
+}
+
 function Stop-HordeCloudflareRelayDev {
     # End a dev this file started: close its input (dev-host.cjs then exits, and the runtime with it),
-    # and kill that one process, by the handle held, if it has not gone within 10 s.
+    # and kill that one process, by the handle held, if it has not gone within 10 s. Then wait, up to
+    # 15 s by one clock, for the children it had when we began (T-0619): the runtime ends a moment AFTER
+    # its host (measured 2026-12-13: one workerd alive 47 ms after this returned, on a box twice as slow
+    # at process start as a day before), still holding files in the dev's folder. Children are only
+    # waited for, never ended.
     param($Dev)
     if ($null -eq $Dev -or $null -eq $Dev.process) { return }
     $p = $Dev.process
+    $kids = @()
     try {
         if (-not $p.HasExited) {
+            $kids = @(Get-HordeCloudflareRelayChildren -RootId $p.Id)
             try { $p.StandardInput.BaseStream.Close() } catch { }
             if (-not $p.WaitForExit(10000)) { try { $p.Kill() } catch { }; $null = $p.WaitForExit(10000) }
         }
     } finally { $p.Dispose() }
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    foreach ($k in $kids) {
+        try {
+            $left = 15000 - [int]$clock.ElapsedMilliseconds
+            if ($left -gt 0 -and -not $k.HasExited) { $null = $k.WaitForExit($left) }
+        } catch { } finally { try { $k.Dispose() } catch { } }
+    }
 }
 
 function Remove-HordeCloudflareRelayWork {
-    # Remove a folder a dev used: known when it is gone, else unknown with what still held it.
+    # Remove a folder a dev used: known when it is gone, else unknown with what still held it. A child of
+    # the dev (or a virus scanner) may keep a file open for a moment after the dev is stopped, so a single
+    # removal is not enough (T-0619); this retries for up to -WaitMs by a monotonic clock, 100 ms apart.
     param([Parameter(Mandatory = $true)][string]$Path, [int]$WaitMs = 15000)
-    if (-not (Test-Path -LiteralPath $Path)) { return (New-HordeKnown -Value $Path) }
-    try { Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop } catch { }
-    if (-not (Test-Path -LiteralPath $Path)) { return (New-HordeKnown -Value $Path) }
-    return (New-HordeUnknown -Reason "the folder is still there")
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    $last = ""
+    while ($true) {
+        if (-not (Test-Path -LiteralPath $Path)) { return (New-HordeKnown -Value $Path) }
+        try { Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop } catch { $last = $_.Exception.Message }
+        if (-not (Test-Path -LiteralPath $Path)) { return (New-HordeKnown -Value $Path) }
+        if ($clock.ElapsedMilliseconds -ge $WaitMs) { break }
+        Start-Sleep -Milliseconds 100
+    }
+    return (New-HordeUnknown -Reason ("the folder is still there after " + $WaitMs + " ms: " + $last))
 }

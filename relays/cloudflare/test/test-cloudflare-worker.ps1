@@ -213,6 +213,7 @@ function Get-UpgradeHeaders {
     } finally { $tcp.Close() }
 }
 
+$gone = $null
 try {
     if ($dev.state -ceq "known") {
         $bearer = "Bearer " + $dev.value.token
@@ -471,8 +472,8 @@ try {
 } finally {
     $http.Dispose()
     if ($dev.state -ceq "known") { Stop-HordeCloudflareRelayDev -Dev $dev.value }
-    if ($work -like "*horde-cf-worker-*" -and (Test-Path -LiteralPath $work)) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+    if ($work -like "*horde-cf-worker-*" -and (Test-Path -LiteralPath $work)) { $gone = Remove-HordeCloudflareRelayWork -Path $work }
 }
-Check (-not (Test-Path -LiteralPath $work)) "the suite's folder is gone"
+Check (-not (Test-Path -LiteralPath $work)) ("the suite's folder is gone (" + $(if ($null -ne $gone -and $gone.state -cne "known") { $gone.reason } else { "" }) + ")")
 
 Complete-HordeSuite -Success "the Worker answers with strict headers, nobody without sign-in, nothing over its cap, and its production config cannot turn the test authenticator on"
