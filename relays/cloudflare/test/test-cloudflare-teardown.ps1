@@ -80,7 +80,7 @@ try {
     $took2 = $clock.ElapsedMilliseconds
     Check ($r2.state -ceq "unknown" -and (Test-Path -LiteralPath $h2.dir)) "the folder is kept and the answer is unknown"
     Check ($took2 -ge 1400 -and $took2 -lt 10000) ("it tried for its bound and no longer (" + $took2 + " ms)")
-    Check ($r2.state -ceq "unknown" -and $r2.reason.Contains("held.sqlite") -and $r2.reason.Contains("(left: ")) ("the reason names what held it, and lists the files left (" + $(if ($r2.state -ceq "unknown") { $r2.reason } else { "" }) + ")")
+    Check ($r2.state -ceq "unknown" -and $r2.reason -match 'after 1500 ms: \S' -and $r2.reason.Contains("held.sqlite") -and $r2.reason.Contains("(left: ")) ("the reason carries the system's own words, names what held it, and lists the files left (" + $(if ($r2.state -ceq "unknown") { $r2.reason } else { "" }) + ")")
     $h2.stream.Dispose()
     $r3 = Remove-HordeCloudflareRelayWork -Path $h2.dir -WaitMs 5000
     Check ($r3.state -ceq "known" -and -not (Test-Path -LiteralPath $h2.dir)) "CONTROL: let go, the same folder is removed"
