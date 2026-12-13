@@ -6,6 +6,7 @@
 #       [-MinFreeGB 4.5] [-MinCommitHeadroomGB 2] [-ShortSlotWaitSeconds 120] [-NoCloseApps] [-AppCloseWaitSeconds 60]
 #       [-AppRetryMinutes 15] [-MinFitSeconds 600] [-ProbesFile <json, for the suite>]
 #       [-StatusTokenDir <dir>] [-StatusSender <script, for the suite>] [-StatusApiBase <url, for the suite>] [-MeterCli <fleet-metrics/cli.mjs, for the suite>]
+#       [-NoSpawnTiming] [-SpawnerScript <script taking -Exe -ArgList and returning milliseconds, for the suite>]
 #   -Repos entries are OWNER/REPO:KIND:BRANCH, KIND horde (PowerShell suites, in both shells, and the repo-wide guards)
 #   or pytest (the whole pytest run, plus the critical flake8 classes). The default is horde first, then the
 #   Orahvision-Universal repo, then the OrahVision/installer repo (T-0564). Run order is fewest units first, so the installer's 2 units
@@ -86,6 +87,10 @@
 #   many it carried over and from which run folder. A unit with no such line (the PC died in it, it hung, its gate ran nothing, its exit was the wrapper's own) runs
 #   again; a record whose log file is gone, a moved tip or another night date carries nothing. Bisect steps are never recorded.
 #
+# SPAWN TIMING (T-0611): once a night, before the units, 20 bare spawns (-NoProfile -Command exit) and 5 horde help spawns per shell (powershell, pwsh;
+#   a missing shell is said missing) give one line, MEDIAN AND P90 in ms per shell and kind plus the Windows build (CurrentBuild.UBR), in nightly.log and the
+#   report. About 25 s. A measurement only: a failure is one log line and the night goes on. -NoSpawnTiming skips it; a suite run (-AtTime or
+#   -HeavySlotScript) times nothing unless it brings -SpawnerScript, a stand-in that starts no process (core Get-HordeNightlySpawnTiming).
 # Exit: 0 reported, 5 another run holds the lock (M is told), 3 the tell failed (the report is in the report folder, its findings pending in state.json), 4 outside
 # the night window, 1 an error (or a state that could not be saved).
 # -Plan runs nothing: it prints the window, the repos, the merges since the last run and the units it would run.
@@ -127,6 +132,8 @@ param(
     [string]$StatusSender = "",
     [string]$StatusApiBase = "https://api.github.com",
     [string]$MeterCli = "",
+    [string]$SpawnerScript = "",
+    [switch]$NoSpawnTiming,
     [switch]$NoCloseApps,
     [switch]$Plan,
     [switch]$NoTell
@@ -883,6 +890,16 @@ try {
         Write-Host ("PLAN time: suite phase " + $bStart.ToString("HH:mm") + " to " + $bSuite.ToString("HH:mm") + " = " + $bSecs + " s for " + $bUnits + " gate runs (units and guards) = " + [int]($bSecs / [math]::Max(1, $bUnits)) + " s each on average, gate wait included (bisect reserve " + $reserve + " min). A unit may start until " + (& $lastStart $SlotWaitSeconds).ToString("HH:mm") + " (" + (& $lastStart $ShortSlotWaitSeconds).ToString("HH:mm") + " on the short wait): its wait must end by " + $bSuite.ToString("HH:mm") + " and its run limit, " + $RunSeconds + " s or fitted down to no less than " + $MinFitSeconds + " s, by " + $bRun.ToString("HH:mm") + ".")
         exit 0
     }
+    # T-0611: THE SPAWN TIMING, once, before the first unit. Never fails or blocks the night (the core function never throws, and this try is the second net).
+    $spawnLines = @()
+    if (-not $NoSpawnTiming -and ($SpawnerScript -ne "" -or ($AtTime -eq "" -and $HeavySlotScript -eq ""))) {
+        try {
+            $spArgs = @{ Shells = @(@{ name = "powershell"; exe = $Ps51 }, @{ name = "pwsh"; exe = (Join-Path $env:ProgramFiles "PowerShell\7\pwsh.exe") }); HordeScript = $HordeScript }
+            if ($SpawnerScript -ne "") { $spPath = $SpawnerScript; $spArgs.Spawner = { param($Exe, $ArgList) & $spPath -Exe $Exe -ArgList $ArgList }.GetNewClosure() }
+            $spawnLines = @((Get-HordeNightlySpawnTiming @spArgs).line)
+        } catch { $spawnLines = @(ConvertTo-HordeNightlyText ("SPAWN TIMING not measured: " + $_.Exception.Message)) }
+        foreach ($sl in $spawnLines) { Write-NightlyNetLine $sl }
+    }
     $suiteCutoff = $cutoff.AddMinutes(-$reserve)
     $script:NightCtxs = @($ctxs)
     foreach ($c in $ctxs) { Invoke-NightlyPhaseOne -Ctx $c -Cutoff $suiteCutoff -RunCutoff $cutoff }
@@ -933,7 +950,7 @@ try {
         catch { $meterLines = @("FLEET METER: its data age could not be checked (" + (ConvertTo-HordeNightlyText ("" + $_.Exception.Message)) + ")") }
         foreach ($ml in $meterLines) { Write-NightlyNetLine $ml }
     }
-    $body = New-HordeNightlyReport -Date $Date -Repos $repoRows -Memory $memory -AppLines @($script:AppCloser.lines) -CoverageFloorPercent $CoverageFloorPercent -StatusLines $statusLines -MeterLines $meterLines
+    $body = New-HordeNightlyReport -Date $Date -Repos $repoRows -Memory $memory -AppLines @($script:AppCloser.lines) -CoverageFloorPercent $CoverageFloorPercent -StatusLines $statusLines -MeterLines $meterLines -SpawnLines $spawnLines
     $thin = @(Get-HordeNightlyCoverageFindings -Repos $repoRows -FloorPercent $CoverageFloorPercent)
     if ($thin.Count -gt 0) { Write-NightlyNetLine ("below the coverage floor of " + $CoverageFloorPercent + " percent: " + ($thin -join ", ")) }
     # T-0577: the report file holds the WHOLE report, never cut. The tell sends a mail copy beside it, cut by priority to the mail size limit.
@@ -966,7 +983,7 @@ try {
         catch { $postLines = @("postmerge-net: NOT posted: " + (Get-HordeNightlyStatusErrorText -ErrorRecord $_ -Token "")) }
         foreach ($pl in $postLines) { Write-NightlyNetLine $pl }
         try {
-            $body = New-HordeNightlyReport -Date $Date -Repos $repoRows -Memory $memory -AppLines @($script:AppCloser.lines) -CoverageFloorPercent $CoverageFloorPercent -StatusLines $postLines -MeterLines $meterLines
+            $body = New-HordeNightlyReport -Date $Date -Repos $repoRows -Memory $memory -AppLines @($script:AppCloser.lines) -CoverageFloorPercent $CoverageFloorPercent -StatusLines $postLines -MeterLines $meterLines -SpawnLines $spawnLines
             [System.IO.File]::WriteAllText($file, $body + "`n")
             $tellFile = Write-NightlyMailCopy -Body $body -File $file -MailFile $mailFile
         } catch { Write-NightlyNetLine ("the report could not be rewritten with the status result: " + (ConvertTo-HordeNightlyText ("" + $_.Exception.Message))) }

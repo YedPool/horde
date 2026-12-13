@@ -712,13 +712,15 @@ function New-HordeNightlyReport {
     # -AppLines (optional): the lines of the night's app closer (tools/nightly/AppCloser.ps1), CLOSED first.
     # -StatusLines (optional): what the night did about its postmerge-net commit statuses (Publish-HordeNightlyCommitStatuses), T-0562.
     # -MeterLines (optional): the stale fleet meter alarm (Get-HordeNightlyMeterLines), T-0588.
-    param([string]$Date, [object[]]$Repos, $Memory = $null, [string[]]$AppLines = @(), [int]$CoverageFloorPercent = 0, [string[]]$StatusLines = @(), [string[]]$MeterLines = @())
+    # -SpawnLines (optional): the night's spawn timing line (Get-HordeNightlySpawnTiming), T-0611.
+    param([string]$Date, [object[]]$Repos, $Memory = $null, [string[]]$AppLines = @(), [int]$CoverageFloorPercent = 0, [string[]]$StatusLines = @(), [string[]]$MeterLines = @(), [string[]]$SpawnLines = @())
     $lines = @()
     $newly = 0; foreach ($r in @($Repos)) { $newly += @($r.compare.newlyRed).Count }
     $lines += ("Nightly net " + $Date + ": " + $newly + " newly red across " + @($Repos).Count + " repos. " + (Get-HordeNightlyHeadlineStatus -Repos $Repos -CoverageFloorPercent $CoverageFloorPercent))
     foreach ($a in @($AppLines)) { if ("" + $a -ne "") { $lines += ("" + $a) } }
     foreach ($a in @($StatusLines)) { if ("" + $a -ne "") { $lines += ("" + $a) } }
     foreach ($a in @($MeterLines)) { if ("" + $a -ne "") { $lines += ("" + $a) } }
+    foreach ($a in @($SpawnLines)) { if ("" + $a -ne "") { $lines += ("" + $a) } }
     if ($null -ne $Memory -and [int]$Memory.giveUps -gt 0) {
         $inv = [System.Globalization.CultureInfo]::InvariantCulture
         $who = @(@($Memory.holders) | Select-Object -First 3 | ForEach-Object { $_.name + " " + $_.count + " processes " + ([double]$_.gb).ToString("0.0", $inv) + " GB" })
@@ -826,6 +828,86 @@ function Get-HordeNightlyMeterLines {
     $age = $(if ($h -lt 48) { $h.ToString("0.0", $inv) + " h" } else { [math]::Round($h / 24.0).ToString($inv) + " days" })
     $on = [DateTimeOffset]::FromUnixTimeMilliseconds($stamp).ToString("yyyy-MM-dd")
     return @(ConvertTo-HordeNightlyText ("FLEET METER: " + $what + " is " + $age + " old (from " + $on + "), so the meter has stopped collecting; its scheduled tasks may be missing: run fleet-metrics/register-schedule.ps1"))
+}
+
+# ---------------------------------------------------------------- T-0611: spawn timing
+# THE NIGHT'S START-UP CLOCK. Starting a shell got slow on this box (build 26300.10251: powershell about 261 ms bare, pwsh about 352,
+# horde help about 1144 and 1241), and nothing recorded when it changed. Once a night, before the units, the net times 20 bare
+# spawns (<shell> -NoProfile -Command exit) and 5 horde help spawns per shell and writes ONE line: median and p90 per shell and kind,
+# and the Windows build as CurrentBuild.UBR. It is a measurement, never a gate: it cannot fail or delay the night beyond its own
+# few seconds (core Get-HordeNightlySpawnTiming never throws).
+
+function Get-HordeSpawnStat {
+    # Median and p90 in whole milliseconds of a list of times. Median of an even count is the mean of the middle two; p90 is the
+    # nearest rank (the ceiling of 0.9 times the count, 1-based). Half a millisecond rounds up.
+    param([double[]]$Ms)
+    $v = @($Ms | Sort-Object)
+    if ($v.Count -eq 0) { throw "no samples" }
+    $mid = $(if ($v.Count % 2 -eq 1) { $v[($v.Count - 1) / 2] } else { ($v[$v.Count / 2 - 1] + $v[$v.Count / 2]) / 2.0 })
+    $rank = [int][math]::Ceiling([math]::Round(0.9 * $v.Count, 9))
+    $round = [System.MidpointRounding]::AwayFromZero
+    return [pscustomobject]@{ median = [int][math]::Round($mid, 0, $round); p90 = [int][math]::Round($v[$rank - 1], 0, $round); count = $v.Count }
+}
+
+function Get-HordeWindowsBuild {
+    # CurrentBuild.UBR from HKLM (read only), "unknown" when it cannot be read. -Reader is for the suite: returns an object with CurrentBuild and UBR.
+    param([scriptblock]$Reader = { Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion" -ErrorAction Stop })
+    try {
+        $k = & $Reader
+        $b = ("" + $k.CurrentBuild).Trim(); $u = ("" + $k.UBR).Trim()
+        if ($b -notmatch '^\d+$' -or $u -notmatch '^\d+$') { return "unknown" }
+        return ($b + "." + $u)
+    } catch { return "unknown" }
+}
+
+function Invoke-HordeSpawnOnce {
+    # The real spawner: starts <Exe> <ArgList> with output captured (so nothing shows and a full pipe cannot block it) and returns the
+    # milliseconds from before the start to the exit. A non-zero exit or one that outlasts -TimeoutSeconds is an error: a timing of
+    # a start-up that failed says nothing.
+    param([string]$Exe, [string[]]$ArgList, [int]$TimeoutSeconds = 90)
+    $q = @($ArgList | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } })
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Exe
+    $psi.Arguments = ($q -join " ")
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $p = [System.Diagnostics.Process]::Start($psi)
+    try {
+        $o = $p.StandardOutput.ReadToEndAsync(); $e = $p.StandardError.ReadToEndAsync()
+        if (-not $p.WaitForExit($TimeoutSeconds * 1000)) { try { $p.Kill() } catch { }; throw ("spawn of " + (Split-Path -Leaf $Exe) + " ran past " + $TimeoutSeconds + " s") }
+        $sw.Stop()
+        if ($p.ExitCode -ne 0) { throw ("spawn of " + (Split-Path -Leaf $Exe) + " exited " + $p.ExitCode) }
+        return [double]$sw.Elapsed.TotalMilliseconds
+    } finally { $p.Dispose() }
+}
+
+function Get-HordeNightlySpawnTiming {
+    # -Shells: list of @{ name; exe }. A shell whose exe is not a file is MISSING (said so, never an error). -HordeScript: horde.ps1, for the
+    # help spawns. -Spawner: { param($Exe, $ArgList) -> milliseconds }, the real one by default; the suite injects its own so no process starts.
+    # Returns { ok; line; rows } and NEVER THROWS: a failure is ok = false and one line saying so, because a timing must not fail the night.
+    param([object[]]$Shells, [string]$HordeScript, [scriptblock]$Spawner = { param($Exe, $ArgList) Invoke-HordeSpawnOnce -Exe $Exe -ArgList $ArgList }, [scriptblock]$BuildReader = $null, [int]$BareCount = 20, [int]$HelpCount = 5)
+    try {
+        $build = $(if ($null -ne $BuildReader) { Get-HordeWindowsBuild -Reader $BuildReader } else { Get-HordeWindowsBuild })
+        $rows = @()
+        $parts = @()
+        foreach ($sh in @($Shells)) {
+            if (-not (Test-Path -LiteralPath $sh.exe -PathType Leaf)) { $rows += [pscustomobject]@{ shell = $sh.name; kind = "all"; missing = $true; median = 0; p90 = 0; count = 0 }; $parts += ($sh.name + " MISSING"); continue }
+            foreach ($kind in @("bare", "help")) {
+                $argList = $(if ($kind -ceq "bare") { @("-NoProfile", "-Command", "exit") } else { @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $HordeScript, "help") })
+                $n = $(if ($kind -ceq "bare") { $BareCount } else { $HelpCount })
+                $ms = @(for ($i = 0; $i -lt $n; $i++) { [double](& $Spawner $sh.exe $argList) })
+                $st = Get-HordeSpawnStat -Ms $ms
+                $rows += [pscustomobject]@{ shell = $sh.name; kind = $kind; missing = $false; median = $st.median; p90 = $st.p90; count = $st.count }
+                $parts += ($sh.name + " " + $kind + " median " + $st.median + " ms p90 " + $st.p90 + " ms")
+            }
+        }
+        return [pscustomobject]@{ ok = $true; line = (ConvertTo-HordeNightlyText ("SPAWN TIMING build " + $build + ": " + ($parts -join ", "))); rows = $rows }
+    } catch {
+        return [pscustomobject]@{ ok = $false; line = (ConvertTo-HordeNightlyText ("SPAWN TIMING not measured: " + $_.Exception.Message)); rows = @() }
+    }
 }
 
 function Get-HordeNightlyMailPath {

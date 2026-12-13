@@ -65,6 +65,42 @@ Check ($c -cmatch '^[\x20-\x7E]*$') "and it is plain ASCII"
 Check ($c -like "*quoted*" -and $c -like "*word*") "and stays readable"
 
 Write-Host ""
+Write-Host "--- T-0611: spawn timing, once a night: median and p90 of bare and horde-help start-ups, per shell, with the Windows build ---" -ForegroundColor Cyan
+$stat = Get-HordeSpawnStat -Ms @(20..1)
+Check ($stat.median -eq 11 -and $stat.p90 -eq 18) ("median of 1..20 is 10.5 rounded up to 11 and p90 is the 18th of 20 (" + $stat.median + ", " + $stat.p90 + ")")
+$stat = Get-HordeSpawnStat -Ms @(5, 1, 4, 2, 3)
+Check ($stat.median -eq 3 -and $stat.p90 -eq 5) ("median of five is the middle one, p90 of five is the largest (" + $stat.median + ", " + $stat.p90 + ")")
+$stat = Get-HordeSpawnStat -Ms @(261.4)
+Check ($stat.median -eq 261 -and $stat.p90 -eq 261) "one sample is its own median and p90, rounded to whole milliseconds"
+Check ((Get-HordeWindowsBuild -Reader { [pscustomobject]@{ CurrentBuild = "26300"; UBR = 10251 } }) -ceq "26300.10251") "the build is CurrentBuild.UBR"
+Check ((Get-HordeWindowsBuild -Reader { throw "no registry" }) -ceq "unknown") "a build that cannot be read is unknown, not an error"
+$spCalls = New-Object System.Collections.ArrayList
+$spOk = { param($Exe, $ArgList) [void]$spCalls.Add([pscustomobject]@{ exe = $Exe; args = @($ArgList) }); return [double](100 + $spCalls.Count) }
+$spReal = Join-Path $env:SystemRoot "System32\cmd.exe"
+$spShells = @(@{ name = "powershell"; exe = $spReal }, @{ name = "pwsh"; exe = "C:\no-such-dir-t0611\pwsh.exe" })
+$spBuild = { [pscustomobject]@{ CurrentBuild = "26300"; UBR = 10251 } }
+$sp = Get-HordeNightlySpawnTiming -Shells $spShells -HordeScript "C:\h dir\horde.ps1" -Spawner $spOk -BuildReader $spBuild
+Check ($sp.ok -eq $true -and $spCalls.Count -eq 25) ("one shell present: 20 bare and 5 help spawns, none for the missing shell (" + $spCalls.Count + " spawns)")
+$spBare = @($spCalls | Where-Object { @($_.args) -contains "-Command" })
+$spHelp = @($spCalls | Where-Object { (@($_.args) -join " ") -like "*horde.ps1*help" })
+Check ($spBare.Count -eq 20 -and $spHelp.Count -eq 5) ("20 bare and 5 help (" + $spBare.Count + ", " + $spHelp.Count + ")")
+Check ((@($spBare[0].args) -join " ") -ceq "-NoProfile -Command exit") ("the bare spawn is -NoProfile -Command exit (" + (@($spBare[0].args) -join " ") + ")")
+Check (@($spHelp[0].args) -contains "-NoProfile" -and @($spHelp[0].args) -contains "-File" -and @($spHelp[0].args) -contains "C:\h dir\horde.ps1" -and @($spHelp[0].args)[-1] -ceq "help") "the help spawn is -NoProfile -File <horde.ps1> help"
+Check ($sp.line -like "SPAWN TIMING build 26300.10251:*" -and $sp.line -like "*powershell bare median 111 ms p90 118 ms*" -and $sp.line -like "*powershell help median 123 ms p90 125 ms*") ("the line names the build and each kind's median and p90 (" + $sp.line + ")")
+Check ($sp.line -like "*pwsh MISSING*" -and $sp.line -cmatch '^[\x20-\x7E]+$' -and $sp.line -notmatch '[";<>]') ("a missing shell is said missing, the line is plain text a tell can carry (" + $sp.line + ")")
+$spCalls.Clear()
+$spBoth = Get-HordeNightlySpawnTiming -Shells @(@{ name = "powershell"; exe = $spReal }, @{ name = "pwsh"; exe = $spReal }) -HordeScript "C:\h\horde.ps1" -Spawner $spOk -BuildReader $spBuild
+Check ($spCalls.Count -eq 50 -and $spBoth.line -like "*pwsh bare median*" -and $spBoth.line -notlike "*MISSING*") ("both shells: 50 spawns, both in the line (" + $spCalls.Count + ")")
+$spBad = Get-HordeNightlySpawnTiming -Shells $spShells -HordeScript "C:\h\horde.ps1" -Spawner { param($Exe, $ArgList) throw "spawn blew up" } -BuildReader $spBuild
+Check ($spBad.ok -eq $false -and $spBad.line -like "SPAWN TIMING*not measured*spawn blew up*") ("a spawner that throws never throws out of the timing, it says so in one line (" + $spBad.line + ")")
+$spNb = Get-HordeNightlySpawnTiming -Shells $spShells -HordeScript "C:\h\horde.ps1" -Spawner $spOk -BuildReader { throw "no registry" }
+Check ($spNb.ok -eq $true -and $spNb.line -like "SPAWN TIMING build unknown:*") ("an unreadable build still times the spawns (" + $spNb.line + ")")
+$rp = New-HordeNightlyReport -Date "2026-12-12" -Repos @() -SpawnLines @($sp.line)
+Check ($rp -like "*SPAWN TIMING build 26300.10251*") "the night's report carries the spawn timing line"
+$rp0 = New-HordeNightlyReport -Date "2026-12-12" -Repos @()
+Check ($rp0 -notlike "*SPAWN TIMING*") "and a report with no timing says nothing of it"
+
+Write-Host ""
 Write-Host "--- the day's merges: git decides, the owed file labels ---" -ForegroundColor Cyan
 $owedLines = @(
     '{"repo":"Y/h","pr":372,"task":"T-0331","by":"C","at":"2026-10-22T10:00:00Z","headSha":"aaaa","mergeSha":"2222222222222222222222222222222222222222","firstParent":"x"}',
@@ -1524,6 +1560,26 @@ Write-Output ("heavy-slot: running " + $Script + " with 5 GB free, output in " +
         $s15 = Invoke-StatusNight -Name "Zr" -NoSenderArg
         Check ($s15.report -notlike "*FLEET METER*" -and $s15.report -ne "") ("T-0588: a suite run does not read the home's stale meter (" + (@($s15.report -split "`n" | Where-Object { $_ -like "*FLEET METER*" }) -join " | ") + ")")
     }
+    # T-0611: SPAWN TIMING through the real tool. A stand-in spawner (-SpawnerScript) answers, so no process is started; a suite run with
+    # no stand-in times nothing at all (50 real spawns would slow every fake night).
+    $spStub = Join-Path $bc "spawner-ok.ps1"; $spLog = Join-Path $bc "spawner-calls.txt"
+    [System.IO.File]::WriteAllText($spStub, ('param([string]$Exe, [string[]]$ArgList)' + "`r`n" + 'Add-Content -LiteralPath ' + "'" + $spLog + "'" + ' -Value $Exe' + "`r`n" + 'return 10' + "`r`n"))
+    $spStubBad = Join-Path $bc "spawner-bad.ps1"
+    [System.IO.File]::WriteAllText($spStubBad, ('param([string]$Exe, [string[]]$ArgList)' + "`r`n" + 'throw "spawner stand-in failed"' + "`r`n"))
+    if (Test-Path -LiteralPath $spLog) { Remove-Item -LiteralPath $spLog -Force }
+    $t1 = Invoke-StatusNight -Name "Ta" -More @("-SpawnerScript", $spStub)
+    $t1calls = @($(if (Test-Path -LiteralPath $spLog) { Get-Content -LiteralPath $spLog } else { @() }))
+    Check ($t1.code -eq 0 -and $t1calls.Count -ge 25) ("T-0611: a night given a spawner times the start-ups and ends exit 0 (exit " + $t1.code + ", " + $t1calls.Count + " spawns)")
+    Check ($t1.report -cmatch 'SPAWN TIMING build \d+\.\d+: powershell bare median 10 ms p90 10 ms, powershell help median 10 ms p90 10 ms') ("T-0611: the night's report carries the spawn timing line (" + (@($t1.report -split "`n" | Where-Object { $_ -like "*SPAWN TIMING*" }) -join " | ") + ")")
+    Check ($t1.log -like "*SPAWN TIMING build*") "T-0611: and the night's log"
+    $t1t = Invoke-StatusNight -Name "Tb" -Token $stPlant -More @("-SpawnerScript", $spStub)
+    Check ($t1t.report -like "*SPAWN TIMING build*") "T-0611: and the report rewritten after the commit status posts keeps it"
+    if (Test-Path -LiteralPath $spLog) { Remove-Item -LiteralPath $spLog -Force }
+    $t2 = Invoke-StatusNight -Name "Tc" -More @("-SpawnerScript", $spStub, "-NoSpawnTiming")
+    Check ($t2.code -eq 0 -and -not (Test-Path -LiteralPath $spLog) -and $t2.report -notlike "*SPAWN TIMING*") "T-0611: -NoSpawnTiming times nothing and says nothing"
+    Check ($s5.report -notlike "*SPAWN TIMING*") "T-0611: a suite run with no stand-in spawner times nothing"
+    $t3 = Invoke-StatusNight -Name "Td" -More @("-SpawnerScript", $spStubBad)
+    Check ($t3.code -eq 0 -and $t3.log -like "*SPAWN TIMING*not measured*spawner stand-in failed*" -and $t3.report -like "*REPO Fix/Td*") ("T-0611: a timing that fails never fails the night: one log line, the report still written (exit " + $t3.code + ")")
     $busyName = "Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N")
     $busyLock = New-Object System.Threading.Mutex($true, $busyName)
     try { $s8 = Invoke-StatusNight -Name "Sb" -Token $stPlant -Mutex $busyName } finally { $busyLock.ReleaseMutex(); $busyLock.Dispose() }
