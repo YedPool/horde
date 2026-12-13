@@ -404,7 +404,7 @@ try {
     }
     $left = @($made | Where-Object { (Find-HordeRelayCngKey -Name $_.n -Scope $_.s) -cne "" })
     Check ($made.Count -ge 4 -and $left.Count -eq 0) ("every key the suite's machines made is gone (" + $made.Count + " names, " + $left.Count + " left)")
-    if ($work -like "*horde-cf-accounts-*" -and (Test-Path -LiteralPath $work)) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+    if ($work -like "*horde-cf-accounts-*" -and (Test-Path -LiteralPath $work)) { $gone = Remove-HordeCloudflareRelayWork -Path $work; if ($gone.state -cne "known") { Write-Host ("  [NOTE] " + $gone.reason) } }
 }
 Check (-not (Test-Path -LiteralPath $work)) "the suite's folder is gone"
 
