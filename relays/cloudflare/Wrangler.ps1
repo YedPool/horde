@@ -315,7 +315,11 @@ function Get-HordeCloudflareRelayChildren {
     param([int]$RootId)
     $found = @()
     try {
-        $all = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, ParentProcessId)
+        $all = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, ParentProcessId, CreationDate)
+        # A child is born after its parent: one older than the root is a reused parent id, not a child.
+        # A second of slack, for the two clocks' rounding.
+        $born = $null
+        try { $born = [System.Diagnostics.Process]::GetProcessById($RootId).StartTime.AddSeconds(-1) } catch { }
         $queue = New-Object System.Collections.Queue
         $queue.Enqueue($RootId)
         $seen = @{}
@@ -324,6 +328,7 @@ function Get-HordeCloudflareRelayChildren {
             foreach ($c in @($all | Where-Object { [int]$_.ParentProcessId -eq $parent })) {
                 $id = [int]$c.ProcessId
                 if ($seen.ContainsKey($id)) { continue }
+                if ($null -ne $born -and $null -ne $c.CreationDate -and ([datetime]$c.CreationDate) -lt $born) { continue }
                 $seen[$id] = $true
                 $queue.Enqueue($id)
                 try { $found += [System.Diagnostics.Process]::GetProcessById($id) } catch { }
@@ -360,11 +365,31 @@ function Stop-HordeCloudflareRelayDev {
     }
 }
 
+function Test-HordeCloudflareRelayWorkPath {
+    # True for a suite's own folder only: a direct child of the temp folder whose name is horde-cf-<what>-...
+    # (T-0619: a recursive forced removal must never be aimed at anything else, whatever a caller passes).
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
+    try {
+        $full = [System.IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
+        $parent = [System.IO.Path]::GetDirectoryName($full)
+        $leaf = [System.IO.Path]::GetFileName($full)
+    } catch { return $false }
+    if ($null -eq $parent -or $leaf -cnotmatch '^horde-cf-[a-z-]+-') { return $false }
+    foreach ($t in @([System.IO.Path]::GetTempPath(), $env:TEMP)) {
+        if ([string]::IsNullOrWhiteSpace($t)) { continue }
+        try { if ([string]::Equals($parent, [System.IO.Path]::GetFullPath($t).TrimEnd('\', '/'), [System.StringComparison]::OrdinalIgnoreCase)) { return $true } } catch { }
+    }
+    return $false
+}
+
 function Remove-HordeCloudflareRelayWork {
-    # Remove a folder a dev used: known when it is gone, else unknown with what still held it. A child of
+    # Remove a suite's own folder under the temp folder (see Test-HordeCloudflareRelayWorkPath; any other path
+    # is refused, nothing touched): known when it is gone, else unknown with what still held it. A child of
     # the dev (or a virus scanner) may keep a file open for a moment after the dev is stopped, so a single
     # removal is not enough (T-0619); this retries for up to -WaitMs by a monotonic clock, 100 ms apart.
     param([Parameter(Mandatory = $true)][string]$Path, [int]$WaitMs = 15000)
+    if (-not (Test-HordeCloudflareRelayWorkPath -Path $Path)) { return (New-HordeUnknown -Reason "refused: not a horde-cf-<name>- folder directly under the temp folder") }
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
     $last = ""
     while ($true) {
@@ -374,5 +399,7 @@ function Remove-HordeCloudflareRelayWork {
         if ($clock.ElapsedMilliseconds -ge $WaitMs) { break }
         Start-Sleep -Milliseconds 100
     }
-    return (New-HordeUnknown -Reason ("the folder is still there after " + $WaitMs + " ms: " + $last))
+    # "The directory is not empty" names nobody: say which files are left.
+    $left = @(Get-ChildItem -LiteralPath $Path -Recurse -File -Force -ErrorAction SilentlyContinue | Select-Object -First 3 | ForEach-Object { $_.FullName })
+    return (New-HordeUnknown -Reason ("the folder is still there after " + $WaitMs + " ms: " + $last + $(if ($left.Count -gt 0) { " (left: " + ($left -join ", ") + ")" } else { "" })))
 }
