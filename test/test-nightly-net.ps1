@@ -647,8 +647,8 @@ try {
     $ntParams = @{}
     foreach ($pa in $ntAst.ParamBlock.Parameters) { if ($null -ne $pa.DefaultValue) { $ntParams[$pa.Name.VariablePath.UserPath] = @($pa.DefaultValue.FindAll({ param($n) $n -is [System.Management.Automation.Language.StringConstantExpressionAst] }, $true) | ForEach-Object { $_.Value }) } }
     $defRepos = @($ntParams["Repos"])
-    Check ($defRepos -ccontains "OrahVision/installer:pytest:master") ("T-0564: the default -Repos include OrahVision/installer as a pytest repo on master (" + ($defRepos -join ",") + ")")
-    Check (($defRepos -join ",") -ceq "YedPool/horde:horde:main,OrahVision/Orahvision-Universal:pytest:master,OrahVision/installer:pytest:master") ("T-0564: horde first, Universal second, the installer third (" + ($defRepos -join ",") + ")")
+    Check ($defRepos -ccontains "OrahVision/installer:pytest:main") ("T-0564: the default -Repos include OrahVision/installer as a pytest repo on main (" + ($defRepos -join ",") + ")")
+    Check (($defRepos -join ",") -ceq "YedPool/horde:horde:main,OrahVision/Orahvision-Universal:pytest:master,OrahVision/installer:pytest:main") ("T-0564: horde first, Universal second, the installer third (" + ($defRepos -join ",") + ")")
     Check ((@($ntParams["VenvRepos"]) -join ",") -ceq "OrahVision/installer") ("T-0564: the installer, and only it, runs in a venv by default (" + (@($ntParams["VenvRepos"]) -join ",") + ")")
     # The run order is fewest units first: the installer (2 units) runs before horde (about 488), so the night's cutoff cannot starve it.
     $ordCounts = @($defRepos | ForEach-Object { if ($_ -like "*:horde:*") { 488 } else { 2 } })
