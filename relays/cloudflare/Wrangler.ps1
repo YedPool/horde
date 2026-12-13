@@ -322,3 +322,12 @@ function Stop-HordeCloudflareRelayDev {
         }
     } finally { $p.Dispose() }
 }
+
+function Remove-HordeCloudflareRelayWork {
+    # Remove a folder a dev used: known when it is gone, else unknown with what still held it.
+    param([Parameter(Mandatory = $true)][string]$Path, [int]$WaitMs = 15000)
+    if (-not (Test-Path -LiteralPath $Path)) { return (New-HordeKnown -Value $Path) }
+    try { Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop } catch { }
+    if (-not (Test-Path -LiteralPath $Path)) { return (New-HordeKnown -Value $Path) }
+    return (New-HordeUnknown -Reason "the folder is still there")
+}
