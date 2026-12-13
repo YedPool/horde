@@ -1395,22 +1395,22 @@ Check ((Rang) -eq 1) "CONTROL: told eleven, it sends the twelfth"
 # loops' step - a second short of it nobody is probed, and on it ONE session is.
 foreach ($pin in @(@(0, 300), @(1, 300), @(2, 600), @(3, 1200), @(4, 2400), @(5, 3600), @(11, 3600), @(12, 21600))) {
     $n = $pin[0]; $w = $pin[1]
-    Reset-HordeMemoryWaker; Seat 1; Seat 2; Seat 3
+    Start-Case; Seat 1; Seat 2; Seat 3
     $held = @{}; $held[(Sid 2)] = New-HordeWakeLedgerRow -Attempts 0 -LastAttemptAt (At (1 - $w)) -LastOutcome "woken" -MailAt (At -60) -ProbeAt (At (1 - $w))
     $r = Invoke-HordeWakePass -Send -Waker $memory -Now (At 0) -Settings $shippedNow -Ledger $held -Silent -SilentProbes $n
     $early = (Rang)
-    Reset-HordeMemoryWaker; Seat 1; Seat 2; Seat 3
+    Start-Case; Seat 1; Seat 2; Seat 3
     $due = @{}; $due[(Sid 2)] = New-HordeWakeLedgerRow -Attempts 0 -LastAttemptAt (At (0 - $w)) -LastOutcome "woken" -MailAt (At -60) -ProbeAt (At (0 - $w))
     $r = Invoke-HordeWakePass -Send -Waker $memory -Now (At 0) -Settings $shippedNow -Ledger $due -Silent -SilentProbes $n
     Check ($early -eq 0 -and (Rang) -eq 1) ("PIN: after " + $n + " probes the wait is " + $w + " s - nobody is probed at " + ($w - 1) + " s, and one session is at " + $w)
 }
 # The very slow probe's six hours, counted from the silence's own time of its last probe instead of the ledger's.
 foreach ($ago in @(21599, 21600)) {
-    Reset-HordeMemoryWaker; Seat 1; Seat 2; Seat 3
+    Start-Case; Seat 1; Seat 2; Seat 3
     $r = Invoke-HordeWakePass -Send -Waker $memory -Now (At 0) -Settings $shippedNow -Ledger @{} -Silent -SilentProbes 12 -SilentProbeAt (At (0 - $ago))
     Check ((Rang) -eq $(if ($ago -eq 21600) { 1 } else { 0 })) ("PIN: the silence's own last-probe time, " + $ago + " s ago, " + $(if ($ago -eq 21600) { "is six hours and one session is probed" } else { "is a second short of six hours and nobody is"}))
 }
-Reset-HordeMemoryWaker
+Start-Case
 # THE CAP OF SIX NUDGES FOR ONE MAIL AND THE BACK-OFF BEFORE IT, PINNED ON THEIR OWN: the four-hour hand-over
 # loops above reach the sixth nudge and then pass over four hours of a session given up on.
 Start-Case; Seat 1
