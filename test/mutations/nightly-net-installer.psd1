@@ -7,7 +7,7 @@
     Suite  = "test\test-nightly-net.ps1"
     Mutations = @(
         @{ Name = "installer-dropped-from-the-default-repos"
-           Find = ', "OrahVision/installer:pytest:master"),'
+           Find = ', "OrahVision/installer:pytest:main"),'
            Replace = '),' }
         @{ Name = "no-repo-runs-in-a-venv-by-default"
            Find = '[string[]]$VenvRepos = @("OrahVision/installer"),'

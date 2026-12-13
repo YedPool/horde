@@ -91,7 +91,7 @@
 # -Plan runs nothing: it prints the window, the repos, the merges since the last run and the units it would run.
 # Windows PowerShell 5.1. ASCII only.
 param(
-    [string[]]$Repos = @("YedPool/horde:horde:main", "OrahVision/Orahvision-Universal:pytest:master", "OrahVision/installer:pytest:master"),
+    [string[]]$Repos = @("YedPool/horde:horde:main", "OrahVision/Orahvision-Universal:pytest:master", "OrahVision/installer:pytest:main"),
     [string[]]$VenvRepos = @("OrahVision/installer"),
     [string]$WorkRoot = "",
     [string]$HordeScript = "",
