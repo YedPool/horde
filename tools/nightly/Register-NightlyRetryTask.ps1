@@ -12,13 +12,14 @@
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [string]$HordeRoot = "",
-    [switch]$Plan
+    [switch]$Plan,
+    [string]$TaskPath = "\Horde\"
 )
 $ErrorActionPreference = "Stop"
 if ($HordeRoot -eq "") { $HordeRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot) }
 
 $taskName = "HordeNightlyRetry"
-$taskPath = "\Horde\"
+$taskPath = $TaskPath
 $script = Join-Path $HordeRoot "tools\nightly\NightlyRetry.ps1"
 $ps51 = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
 $argument = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $script + '"'
@@ -29,13 +30,14 @@ $batterySettings = @{ AllowStartIfOnBatteries = $true; DontStopIfGoingOnBatterie
 Write-Host ("task " + $taskPath + $taskName)
 Write-Host ("trigger: at logon of " + $who)
 Write-Host ("action: " + $ps51 + " " + $argument)
+Write-Host "priority: 4 (normal; the Windows default 7 is below normal and slows every child the run starts)"
 Write-Host ("settings: execution time limit PT8H30M, multiple instances IgnoreNew, start on battery, not stopped on battery (" + (@($batterySettings.Keys | Sort-Object) -join " ") + ")")
 if ($Plan -or $WhatIfPreference) { Write-Host "dry run: nothing registered"; exit 0 }
 if (-not (Test-Path -LiteralPath $script)) { throw ("not found: " + $script) }
 
 $action = New-ScheduledTaskAction -Execute $ps51 -Argument $argument -WorkingDirectory $HordeRoot
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $who
-$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 8 -Minutes 30) @batterySettings
+$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -Priority 4 -ExecutionTimeLimit (New-TimeSpan -Hours 8 -Minutes 30) @batterySettings
 $principal = New-ScheduledTaskPrincipal -UserId $who -LogonType Interactive -RunLevel Limited
 if ($PSCmdlet.ShouldProcess($taskPath + $taskName, "register or update")) {
     [void](Register-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force)

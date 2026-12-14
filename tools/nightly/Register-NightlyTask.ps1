@@ -14,14 +14,15 @@
 param(
     [string]$HordeRoot = "",
     [ValidateRange(0, 23)][int]$Hour = 22,
-    [switch]$Plan
+    [switch]$Plan,
+    [string]$TaskPath = "\Horde\"
 )
 $ErrorActionPreference = "Stop"
 . (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) "core\NightlyNet.ps1")
 if ($HordeRoot -eq "") { $HordeRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot) }
 
 $taskName = "HordeNightlyNet"
-$taskPath = "\Horde\"
+$taskPath = $TaskPath
 $script = Join-Path $HordeRoot "tools\NightlyNet.ps1"
 $ps51 = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
 $argument = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $script + '"'
@@ -35,6 +36,7 @@ Write-Host ("<StartBoundary>" + $boundary + "</StartBoundary>  (wall-clock, no o
 Write-Host ("action: " + $ps51 + " " + $argument)
 # One splat feeds the printed line and the call, so the dry run cannot say one thing and register another.
 $batterySettings = @{ AllowStartIfOnBatteries = $true; DontStopIfGoingOnBatteries = $true }
+Write-Host "priority: 4 (normal; the Windows default 7 is below normal and slows every child the run starts)"
 Write-Host ("settings: execution time limit PT8H30M, multiple instances IgnoreNew, start on battery, not stopped on battery (" + (@($batterySettings.Keys | Sort-Object) -join " ") + ")")
 if ($Plan -or $WhatIfPreference) { Write-Host "dry run: nothing registered"; exit 0 }
 if (-not (Test-Path -LiteralPath $script)) { throw ("not found: " + $script) }
@@ -43,7 +45,7 @@ $action = New-ScheduledTaskAction -Execute $ps51 -Argument $argument -WorkingDir
 $trigger = New-ScheduledTaskTrigger -Daily -At $first.AddHours($Hour)
 # Set the string itself: whatever the cmdlet wrote, the stored boundary is exactly the offset-free one.
 $trigger.StartBoundary = $boundary
-$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 8 -Minutes 30) @batterySettings
+$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -Priority 4 -ExecutionTimeLimit (New-TimeSpan -Hours 8 -Minutes 30) @batterySettings
 $who = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 $principal = New-ScheduledTaskPrincipal -UserId $who -LogonType Interactive -RunLevel Limited
 if ($PSCmdlet.ShouldProcess($taskPath + $taskName, "register or update")) {
