@@ -65,12 +65,12 @@ function New-NodeHome {
 }
 function Start-Dialler {
     # The node's dialling loop in a second runspace, acting through the real act path; it dials at once.
-    param([string]$HubEndpoint, $NodeHome, [int]$MaxDials = 1, [int]$ActDelayMs = 0, $Counter, [int]$DialDelayMs = 0)
+    param([string]$HubEndpoint, $NodeHome, [int]$MaxDials = 1, [int]$ActDelayMs = 0, $Counter, [int]$DialDelayMs = 0, [int]$RedialDelayMs = 0)
     $ps = [PowerShell]::Create()
     # The runspace sets $ready["at"] (UTC ticks) once it has loaded the product, just before its first dial.
     $ready = [hashtable]::Synchronized(@{})
     $began = [datetime]::UtcNow.Ticks
-    [void]$ps.AddCommand((Join-Path $fx "dial-peer.ps1")).AddParameter("Root", $root).AddParameter("HubEndpoint", $HubEndpoint).AddParameter("DeviceId", $device).AddParameter("ViewPath", $viewPath).AddParameter("Preamble", ("horde-attach 1 " + $device)).AddParameter("MaxDials", $MaxDials).AddParameter("IdleTimeoutMs", 20000).AddParameter("JournalRoot", $NodeHome.journal).AddParameter("ActWorldHome", $NodeHome.home).AddParameter("ActDelayMs", $ActDelayMs).AddParameter("IntervalMs", 200).AddParameter("Counter", $Counter).AddParameter("Ready", $ready).AddParameter("FirstDialDelayMs", $DialDelayMs)
+    [void]$ps.AddCommand((Join-Path $fx "dial-peer.ps1")).AddParameter("Root", $root).AddParameter("HubEndpoint", $HubEndpoint).AddParameter("DeviceId", $device).AddParameter("ViewPath", $viewPath).AddParameter("Preamble", ("horde-attach 1 " + $device)).AddParameter("MaxDials", $MaxDials).AddParameter("IdleTimeoutMs", 20000).AddParameter("JournalRoot", $NodeHome.journal).AddParameter("ActWorldHome", $NodeHome.home).AddParameter("ActDelayMs", $ActDelayMs).AddParameter("IntervalMs", 200).AddParameter("Counter", $Counter).AddParameter("Ready", $ready).AddParameter("FirstDialDelayMs", $DialDelayMs).AddParameter("RedialDelayMs", $RedialDelayMs)
     return [pscustomobject]@{ ps = $ps; h = $ps.BeginInvoke(); ready = $ready; began = $began }
 }
 function Wait-Dialler {
@@ -95,14 +95,14 @@ function Stop-Dialler {
 }
 function Invoke-Rounds {
     # The hub's serve loop for -Rounds rounds against a node that dials -MaxDials times: { outs; node; acts }.
-    param($NodeHome, [string]$ActDir, [int]$Rounds = 1, [int]$MaxDials = 1, [int]$IntervalMs = 3000, [int]$WindowMs = 3000, [int]$ActDelayMs = 0, [int]$ActTimeoutMs = 30000, $Admit = $admitDevice, [int]$DialDelayMs = 0)
+    param($NodeHome, [string]$ActDir, [int]$Rounds = 1, [int]$MaxDials = 1, [int]$IntervalMs = 3000, [int]$WindowMs = 3000, [int]$ActDelayMs = 0, [int]$ActTimeoutMs = 30000, $Admit = $admitDevice, [int]$DialDelayMs = 0, [int]$RedialDelayMs = 0)
     $ep = "hub-carry-" + [guid]::NewGuid().ToString("N").Substring(0, 12)
     $l = Start-HordeTransportListener -Transport $mem -Endpoint $ep
     if ($l.state -cne "known") { throw ("the test hub could not listen: " + $l.reason) }
     $count = [hashtable]::Synchronized(@{ acts = 0 })
     $mr = Join-Path $work ("mirror-" + [guid]::NewGuid().ToString("N").Substring(0, 6))
     try {
-        $node = Start-Dialler -HubEndpoint $ep -NodeHome $NodeHome -MaxDials $MaxDials -ActDelayMs $ActDelayMs -Counter $count -DialDelayMs $DialDelayMs
+        $node = Start-Dialler -HubEndpoint $ep -NodeHome $NodeHome -MaxDials $MaxDials -ActDelayMs $ActDelayMs -Counter $count -DialDelayMs $DialDelayMs -RedialDelayMs $RedialDelayMs
         Wait-Dialler -Node $node
         $served = @(Invoke-HordeHubServe -Nodes @() -Root $mr -Hub $hub -Contract $contract -Rounds $Rounds -IntervalMs $IntervalMs -DialWindowMinMs $WindowMs -TimeoutMs 20000 -Listener $l.value -Admit $Admit -ActDir $ActDir -ActTimeoutMs $ActTimeoutMs)
         $nd = Stop-Dialler $node
@@ -111,7 +111,9 @@ function Invoke-Rounds {
     $raw = @($served | ForEach-Object { $_.outcomes })
     # How long after the node was started its runspace was ready to dial (-1: it never said).
     $dialStartMs = -1; if ($null -ne $node.ready["at"]) { $dialStartMs = [int](([long]$node.ready["at"] - [long]$node.began) / 10000) }
-    return [pscustomobject]@{ dialStartMs = $dialStartMs; outs = @($raw | ForEach-Object { $_ }); lines = (@($raw | Where-Object { $_ -isnot [string] }).Count -eq 0); node = $nd; acts = [int]$count["acts"]; mirror = $mr }
+    # How long after that first dial the node began its second (-1: it never did).
+    $redialMs = -1; if ($null -ne $node.ready["redialAt"]) { $redialMs = [int](([long]$node.ready["redialAt"] - [long]$node.ready["at"]) / 10000) }
+    return [pscustomobject]@{ dialStartMs = $dialStartMs; redialMs = $redialMs; outs = @($raw | ForEach-Object { $_ }); lines = (@($raw | Where-Object { $_ -isnot [string] }).Count -eq 0); node = $nd; acts = [int]$count["acts"]; mirror = $mr }
 }
 function Spawn-Args { param([string]$Label = "E") return [pscustomobject][ordered]@{ label = $Label; role = "orc"; runId = "20261011-120000-carry"; profile = "alpha"; repoId = "github.com/example/app"; prompt = [pscustomobject]@{ text = "read the plan" }; closeOn = "proof"; title = "carried orc"; permission = "edits" } }
 function Queue { param([string]$Dir, [string]$Verb, $Arguments, [string]$To = $device, [string]$Id = "") $r = New-HordeHubActRecord -Verb $Verb -DeviceId $To -Arguments $Arguments -Via "dialled"; if ($Id -ne "") { $r.requestId = $Id }; Write-HordeHubActRecord -Dir $Dir -Record $r; return $r }
@@ -232,9 +234,12 @@ try {
     Start-Sleep -Milliseconds 20
     $qn = Queue $acts "session.spawn" (Spawn-Args "R")
     # The node takes 4 s over its first act; the hub waits 1 s for an answer. The node redials after its link ends.
-    $r = Invoke-Rounds -NodeHome $nh -ActDir $acts -Rounds 2 -MaxDials 2 -IntervalMs 4000 -ActDelayMs 4000 -ActTimeoutMs 1000
+    $r = Invoke-Rounds -NodeHome $nh -ActDir $acts -Rounds 2 -MaxDials 2 -IntervalMs 4000 -ActDelayMs 4000 -ActTimeoutMs 1000 -RedialDelayMs 5000
     $pr = Rec $acts $qp
     $nr = Rec $acts $qn
+    # A box this slow is what the suite met on 2026-12-14 (runspace load 3 to 10 s): the redial comes later than
+    # round 2's whole window, so a case that waits on the clock alone cannot see the node's second link.
+    Check ($r.redialMs -ge 5000) ("CONTROL: the node's redial really was late, longer than the round's whole window (" + $r.redialMs + " ms after its first dial)")
     Check (@($r.outs | Where-Object { $_ -clike "*UNKNOWN*" }).Count -eq 1 -and "$($nr.answer.state)" -ceq "done" -and "$($nr.note)" -eq "" -and @($nr.sentAt).Count -eq 1) ("after a lost answer nothing more goes on that link: the request behind it waits for the next link and is answered there, plainly (" + "$($nr.answer.state) sent " + @($nr.sentAt).Count + "; $($nr.note)" + ")")
     Check (@($r.outs | Where-Object { $_ -clike "*UNKNOWN session.spawn request $($qp.requestId)*never sends it blind*" }).Count -eq 1) ("the lost answer is said UNKNOWN, and that it will not be sent blind (" + (@($r.outs | Where-Object { $_ -clike "*$($qp.requestId)*" }) -join " | ") + ")")
     Check ("$($pr.answer.state)" -ceq "done" -and "$($pr.note)" -clike "*settled from the node's journal*") ("the next link asks request.status and settles it from the node's journal (" + "$($pr.answer.state); $($pr.note)" + ")")

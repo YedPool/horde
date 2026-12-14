@@ -35,7 +35,10 @@ param(
     # product and is about to make its first dial, so the suite starts the hub's window only then (T-0384).
     $Ready = $null,
     # Holds the first dial back that long after loading, standing in for a runspace slow to start.
-    [int]$FirstDialDelayMs = 0
+    [int]$FirstDialDelayMs = 0,
+    # Holds every dial AFTER the first back that long, standing in for a box so slow that the node is late
+    # to redial (T-0384). Off by default.
+    [int]$RedialDelayMs = 0
 )
 $ErrorActionPreference = "Stop"
 foreach ($f in @("Tristate", "Platform", "Namespace", "NodeDeliverTo")) { . (Join-Path $Root ("core\" + $f + ".ps1")) }
@@ -57,8 +60,15 @@ $memOpen = $mem.open
 $viaAttach = $mem.PSObject.Copy()
 # A plain block, not a closure: it runs below this script's scope, where $memOpen, $mem and $Preamble
 # and the port's functions are found.
+$opens = @{ n = 0 }
 $viaAttach.open = {
     param($Endpoint, [int]$TimeoutMs)
+    $opens["n"] = 1 + [int]$opens["n"]
+    if ([int]$opens["n"] -gt 1) {
+        if ($RedialDelayMs -gt 0) { Start-Sleep -Milliseconds $RedialDelayMs }
+        # Says the node is dialling again, once any delay is over (a suite may wait for it).
+        if ($null -ne $Ready -and $null -eq $Ready["redialAt"]) { $Ready["redialAt"] = [datetime]::UtcNow.Ticks }
+    }
     $r = & $memOpen $Endpoint $TimeoutMs
     if ($r.ok -and $Preamble -ne "") {
         $first = New-HordeLink -Transport $mem -Role "node" -Endpoint $Endpoint -Channel $r.channel -Peer $r.peer
