@@ -89,7 +89,7 @@
 #
 # SPAWN TIMING (T-0611): once a night, before the units, 20 bare spawns (-NoProfile -Command exit) and 5 horde help spawns per shell (powershell, pwsh;
 #   a missing shell is said missing) give one line, MEDIAN AND P90 in ms per shell and kind plus the Windows build (CurrentBuild.UBR), in nightly.log and the
-#   report. About 25 s. A measurement only: a failure is one log line and the night goes on. -NoSpawnTiming skips it; a suite run (-AtTime or
+#   report. About 20 s, stopped at a 30 s budget and said partial. A measurement only: a failure is one log line and the night goes on. -NoSpawnTiming skips it; a suite run (-AtTime or
 #   -HeavySlotScript) times nothing unless it brings -SpawnerScript, a stand-in that starts no process (core Get-HordeNightlySpawnTiming).
 # Exit: 0 reported, 5 another run holds the lock (M is told), 3 the tell failed (the report is in the report folder, its findings pending in state.json), 4 outside
 # the night window, 1 an error (or a state that could not be saved).

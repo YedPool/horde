@@ -10,6 +10,9 @@
         @{ Name = "build-number-missing"
            Find = 'return ($b + "." + $u)'
            Replace = 'return $b' }
+        @{ Name = "a-build-with-no-ubr-is-unknown"
+           Find = 'if ($u -notmatch ''^\d+$'') { return $b }'
+           Replace = 'if ($u -notmatch ''^\d+$'') { return "unknown" }' }
         @{ Name = "a-timing-exception-fails-the-night"
            Find = 'return [pscustomobject]@{ ok = $false; line = (ConvertTo-HordeNightlyText ("SPAWN TIMING not measured: " + $_.Exception.Message)); rows = @() }'
            Replace = 'throw $_' }
@@ -22,5 +25,17 @@
         @{ Name = "help-is-timed-as-often-as-bare"
            Find = '{ $BareCount } else { $HelpCount }'
            Replace = '{ $BareCount } else { $BareCount }' }
+        @{ Name = "the-time-budget-is-never-checked"
+           Find = 'if ($sw.Elapsed.TotalSeconds -ge $BudgetSeconds) {'
+           Replace = 'if ($false) {' }
+        @{ Name = "one-bad-spawn-discards-the-whole-timing"
+           Find = '} catch { $why = "" + $_.Exception.Message }'
+           Replace = '} catch { throw }' }
+        @{ Name = "a-spawn-that-exits-non-zero-is-timed-anyway"
+           Find = 'if ($p.ExitCode -ne 0) {'
+           Replace = 'if ($false) {' }
+        @{ Name = "a-spawn-past-its-timeout-is-waited-for-and-trusted"
+           Find = 'if (-not $p.WaitForExit($TimeoutSeconds * 1000)) {'
+           Replace = 'if (-not $p.WaitForExit()) {' }
     )
 }

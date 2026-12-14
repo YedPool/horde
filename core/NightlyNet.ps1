@@ -850,12 +850,15 @@ function Get-HordeSpawnStat {
 }
 
 function Get-HordeWindowsBuild {
-    # CurrentBuild.UBR from HKLM (read only), "unknown" when it cannot be read. -Reader is for the suite: returns an object with CurrentBuild and UBR.
+    # CurrentBuild.UBR from HKLM (read only). A missing or non-numeric UBR gives the build alone (26300), an unreadable build "unknown".
+    # -Reader is for the suite: returns an object with CurrentBuild and UBR.
     param([scriptblock]$Reader = { Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion" -ErrorAction Stop })
     try {
         $k = & $Reader
-        $b = ("" + $k.CurrentBuild).Trim(); $u = ("" + $k.UBR).Trim()
-        if ($b -notmatch '^\d+$' -or $u -notmatch '^\d+$') { return "unknown" }
+        $b = $(if ($null -ne $k.PSObject.Properties["CurrentBuild"]) { ("" + $k.CurrentBuild).Trim() } else { "" })
+        $u = $(if ($null -ne $k.PSObject.Properties["UBR"]) { ("" + $k.UBR).Trim() } else { "" })
+        if ($b -notmatch '^\d+$') { return "unknown" }
+        if ($u -notmatch '^\d+$') { return $b }
         return ($b + "." + $u)
     } catch { return "unknown" }
 }
@@ -864,7 +867,7 @@ function Invoke-HordeSpawnOnce {
     # The real spawner: starts <Exe> <ArgList> with output captured (so nothing shows and a full pipe cannot block it) and returns the
     # milliseconds from before the start to the exit. A non-zero exit or one that outlasts -TimeoutSeconds is an error: a timing of
     # a start-up that failed says nothing.
-    param([string]$Exe, [string[]]$ArgList, [int]$TimeoutSeconds = 90)
+    param([string]$Exe, [string[]]$ArgList, [int]$TimeoutSeconds = 15)
     $q = @($ArgList | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } })
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $Exe
@@ -887,24 +890,51 @@ function Invoke-HordeSpawnOnce {
 function Get-HordeNightlySpawnTiming {
     # -Shells: list of @{ name; exe }. A shell whose exe is not a file is MISSING (said so, never an error). -HordeScript: horde.ps1, for the
     # help spawns. -Spawner: { param($Exe, $ArgList) -> milliseconds }, the real one by default; the suite injects its own so no process starts.
-    # Returns { ok; line; rows } and NEVER THROWS: a failure is ok = false and one line saying so, because a timing must not fail the night.
-    param([object[]]$Shells, [string]$HordeScript, [scriptblock]$Spawner = { param($Exe, $ArgList) Invoke-HordeSpawnOnce -Exe $Exe -ArgList $ArgList }, [scriptblock]$BuildReader = $null, [int]$BareCount = 20, [int]$HelpCount = 5)
+    # THE BUDGET: -BudgetSeconds (30, M's limit for the whole timing) is checked before every spawn; once used, the timing stops, reports what
+    # it has and the line ends "partial: budget N s reached". A spawn that fails (or outlasts the 15 s of Invoke-HordeSpawnOnce) stops only its
+    # own shell and kind: the samples already taken are kept ("(2 of 20, stopped: exited 1)"), a kind with none says "not measured: <why>".
+    # Returns { ok; line; rows } and NEVER THROWS: a failure outside any spawn is ok = false and one line saying so, because a timing must not
+    # fail the night. ok is false also when nothing at all was measured.
+    param([object[]]$Shells, [string]$HordeScript, [scriptblock]$Spawner = { param($Exe, $ArgList) Invoke-HordeSpawnOnce -Exe $Exe -ArgList $ArgList }, [scriptblock]$BuildReader = $null, [int]$BareCount = 20, [int]$HelpCount = 5, [int]$BudgetSeconds = 30)
     try {
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
         $build = $(if ($null -ne $BuildReader) { Get-HordeWindowsBuild -Reader $BuildReader } else { Get-HordeWindowsBuild })
         $rows = @()
         $parts = @()
+        $partial = $false
+        $measured = 0
         foreach ($sh in @($Shells)) {
+            if ($partial) { break }
             if (-not (Test-Path -LiteralPath $sh.exe -PathType Leaf)) { $rows += [pscustomobject]@{ shell = $sh.name; kind = "all"; missing = $true; median = 0; p90 = 0; count = 0 }; $parts += ($sh.name + " MISSING"); continue }
             foreach ($kind in @("bare", "help")) {
+                if ($partial) { break }
                 $argList = $(if ($kind -ceq "bare") { @("-NoProfile", "-Command", "exit") } else { @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $HordeScript, "help") })
                 $n = $(if ($kind -ceq "bare") { $BareCount } else { $HelpCount })
-                $ms = @(for ($i = 0; $i -lt $n; $i++) { [double](& $Spawner $sh.exe $argList) })
-                $st = Get-HordeSpawnStat -Ms $ms
+                $ms = New-Object System.Collections.Generic.List[double]
+                $why = ""
+                try {
+                    for ($i = 0; $i -lt $n; $i++) {
+                        if ($sw.Elapsed.TotalSeconds -ge $BudgetSeconds) { $partial = $true; break }
+                        $ms.Add([double](& $Spawner $sh.exe $argList))
+                    }
+                } catch { $why = "" + $_.Exception.Message }
+                if ($ms.Count -eq 0) {
+                    $rows += [pscustomobject]@{ shell = $sh.name; kind = $kind; missing = $false; median = 0; p90 = 0; count = 0 }
+                    if ($why -ne "") { $parts += ($sh.name + " " + $kind + " not measured: " + $why) }
+                    continue
+                }
+                $measured++
+                $st = Get-HordeSpawnStat -Ms $ms.ToArray()
                 $rows += [pscustomobject]@{ shell = $sh.name; kind = $kind; missing = $false; median = $st.median; p90 = $st.p90; count = $st.count }
-                $parts += ($sh.name + " " + $kind + " median " + $st.median + " ms p90 " + $st.p90 + " ms")
+                $text = $sh.name + " " + $kind + " median " + $st.median + " ms p90 " + $st.p90 + " ms"
+                if ($why -ne "") { $text += " (" + $st.count + " of " + $n + ", stopped: " + $why + ")" }
+                elseif ($st.count -lt $n) { $text += " (" + $st.count + " of " + $n + ")" }
+                $parts += $text
             }
         }
-        return [pscustomobject]@{ ok = $true; line = (ConvertTo-HordeNightlyText ("SPAWN TIMING build " + $build + ": " + ($parts -join ", "))); rows = $rows }
+        if ($partial) { $parts += ("partial: budget " + $BudgetSeconds + " s reached") }
+        $anyShell = @($rows | Where-Object { -not $_.missing }).Count -gt 0
+        return [pscustomobject]@{ ok = ($measured -gt 0 -or -not $anyShell); line = (ConvertTo-HordeNightlyText ("SPAWN TIMING build " + $build + ": " + ($parts -join ", "))); rows = $rows }
     } catch {
         return [pscustomobject]@{ ok = $false; line = (ConvertTo-HordeNightlyText ("SPAWN TIMING not measured: " + $_.Exception.Message)); rows = @() }
     }

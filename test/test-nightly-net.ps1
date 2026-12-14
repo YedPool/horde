@@ -93,9 +93,52 @@ $spBoth = Get-HordeNightlySpawnTiming -Shells @(@{ name = "powershell"; exe = $s
 Check ($spCalls.Count -eq 50 -and $spBoth.line -like "*pwsh bare median*" -and $spBoth.line -notlike "*MISSING*") ("both shells: 50 spawns, both in the line (" + $spCalls.Count + ")")
 $spBad = [pscustomobject]@{ ok = $null; line = "THREW" }
 try { $spBad = Get-HordeNightlySpawnTiming -Shells $spShells -HordeScript "C:\h\horde.ps1" -Spawner { param($Exe, $ArgList) throw "spawn blew up" } -BuildReader $spBuild } catch { $spBad = [pscustomobject]@{ ok = $null; line = "THREW: " + $_.Exception.Message } }
-Check ($spBad.ok -eq $false -and $spBad.line -like "SPAWN TIMING*not measured*spawn blew up*") ("a spawner that throws never throws out of the timing, it says so in one line (" + $spBad.line + ")")
+Check ($spBad.ok -eq $false -and $spBad.line -like "SPAWN TIMING*powershell bare not measured: spawn blew up*powershell help not measured: spawn blew up*") ("a spawner that throws never throws out of the timing, each kind says so (" + $spBad.line + ")")
 $spNb = Get-HordeNightlySpawnTiming -Shells $spShells -HordeScript "C:\h\horde.ps1" -Spawner $spOk -BuildReader { throw "no registry" }
 Check ($spNb.ok -eq $true -and $spNb.line -like "SPAWN TIMING build unknown:*") ("an unreadable build still times the spawns (" + $spNb.line + ")")
+Check ((Get-HordeWindowsBuild -Reader { [pscustomobject]@{ CurrentBuild = "26300" } }) -ceq "26300") "a build with no UBR is the build alone, not unknown"
+Check ((Get-HordeWindowsBuild -Reader { [pscustomobject]@{ CurrentBuild = "26300"; UBR = "x" } }) -ceq "26300") "and so is one whose UBR is not a number"
+Check ((Get-HordeWindowsBuild -Reader { [pscustomobject]@{ UBR = 10251 } }) -ceq "unknown") "a UBR with no build is unknown"
+# ONE BAD SPAWN KEEPS THE REST: a failure is caught per shell and kind, the samples already taken are kept, and the line names what failed.
+$spWho = Join-Path $env:SystemRoot "System32\whoami.exe"
+$spTwo = @(@{ name = "powershell"; exe = $spReal }, @{ name = "pwsh"; exe = $spWho })
+$spFailHelp = { param($Exe, $ArgList) if ((Split-Path -Leaf $Exe) -ceq "whoami.exe" -and (@($ArgList) -join " ") -like "*help") { throw "exited 1" }; return [double]50 }
+$spF1 = Get-HordeNightlySpawnTiming -Shells $spTwo -HordeScript "C:\h\horde.ps1" -Spawner $spFailHelp -BuildReader $spBuild
+Check ($spF1.ok -eq $true -and $spF1.line -like "*pwsh help not measured: exited 1*" -and $spF1.line -like "*powershell bare median 50 ms*" -and $spF1.line -like "*powershell help median 50 ms*" -and $spF1.line -like "*pwsh bare median 50 ms*") ("a pwsh help spawn that fails is named, and every other kind still reports (" + $spF1.line + ")")
+$spN = @{ n = 0 }
+$spFail3 = { param($Exe, $ArgList) $spN.n = $spN.n + 1; if ($spN.n -eq 3) { throw "exited 1" }; return [double](10 * $spN.n) }
+$spF2 = Get-HordeNightlySpawnTiming -Shells @(@{ name = "powershell"; exe = $spReal }) -HordeScript "C:\h\horde.ps1" -Spawner $spFail3 -BuildReader $spBuild
+Check ($spF2.line -like "*powershell bare median 15 ms p90 20 ms (2 of 20, stopped: exited 1)*" -and $spF2.line -like "*powershell help median*") ("the samples taken before a failure are kept and counted (" + $spF2.line + ")")
+# THE BUDGET: the whole timing stops once it has used its seconds and says so (M's limit is 30 s a night).
+$spSlow = { param($Exe, $ArgList) Start-Sleep -Milliseconds 300; return [double]300 }
+$spT = [System.Diagnostics.Stopwatch]::StartNew()
+$spP = Get-HordeNightlySpawnTiming -Shells $spTwo -HordeScript "C:\h\horde.ps1" -Spawner $spSlow -BuildReader $spBuild -BudgetSeconds 1
+$spT.Stop()
+Check ($spP.line -like "*partial: budget 1 s reached*" -and $spP.line -like "*powershell bare median 300 ms*" -and $spP.line -like "*(* of 20)*") ("a slow spawner is stopped at the budget, what was measured is reported, and it says partial (" + $spP.line + ")")
+Check ($spT.Elapsed.TotalSeconds -lt 3.5) ("and it really stopped (" + [math]::Round($spT.Elapsed.TotalSeconds, 1) + " s for a 1 s budget)")
+$spCalls.Clear()
+$spFull = Get-HordeNightlySpawnTiming -Shells $spTwo -HordeScript "C:\h\horde.ps1" -Spawner $spOk -BuildReader $spBuild
+Check ($spFull.line -notlike "*partial*" -and $spCalls.Count -eq 50) "a timing inside its budget is not marked partial"
+$spOut = [pscustomobject]@{ ok = $null; line = "THREW" }
+try { $spOut = Get-HordeNightlySpawnTiming -Shells @(@{ name = "x" }) -HordeScript "C:\h\horde.ps1" -Spawner $spOk -BuildReader $spBuild } catch { $spOut = [pscustomobject]@{ ok = $null; line = "THREW: " + $_.Exception.Message } }
+Check ($spOut.ok -eq $false -and $spOut.line -like "SPAWN TIMING not measured*") ("a failure outside any spawn (a shell with no exe) is one line, never a throw (" + $spOut.line + ")")
+# THE REAL SPAWNER, with cmd.exe: a time, an exit code, a timeout, and a path with a space.
+$spCmd = Join-Path $env:SystemRoot "System32\cmd.exe"
+$spR = [double](Invoke-HordeSpawnOnce -Exe $spCmd -ArgList @("/c", "exit", "0"))
+Check ($spR -gt 0 -and $spR -lt 20000) ("the real spawner returns the milliseconds of a clean start-up (" + [math]::Round($spR) + ")")
+$spMsg = ""; try { [void](Invoke-HordeSpawnOnce -Exe $spCmd -ArgList @("/c", "exit", "3")) } catch { $spMsg = $_.Exception.Message }
+Check ($spMsg -like "*exited 3*") ("a start-up that exits non-zero is an error that names the exit (" + $spMsg + ")")
+$spMsg = ""; $spT = [System.Diagnostics.Stopwatch]::StartNew()
+try { [void](Invoke-HordeSpawnOnce -Exe $spCmd -ArgList @("/c", "ping", "-n", "6", "127.0.0.1") -TimeoutSeconds 1) } catch { $spMsg = $_.Exception.Message }
+$spT.Stop()
+Check ($spMsg -like "*ran past 1 s*" -and $spT.Elapsed.TotalSeconds -lt 4) ("a start-up that outlasts its timeout is stopped and reported (" + $spMsg + ", " + [math]::Round($spT.Elapsed.TotalSeconds, 1) + " s)")
+$spDir = Join-Path ([System.IO.Path]::GetTempPath()) ("t0611 dir " + [guid]::NewGuid().ToString("N"))
+[void][System.IO.Directory]::CreateDirectory($spDir)
+try {
+    Copy-Item -LiteralPath $spCmd -Destination (Join-Path $spDir "my cmd.exe")
+    $spR2 = [double](Invoke-HordeSpawnOnce -Exe (Join-Path $spDir "my cmd.exe") -ArgList @("/c", "exit", "0"))
+    Check ($spR2 -gt 0) "an exe path with a space is started"
+} finally { Remove-Item -LiteralPath $spDir -Recurse -Force -ErrorAction SilentlyContinue }
 $rp = New-HordeNightlyReport -Date "2026-12-12" -Repos @() -SpawnLines @($sp.line)
 Check ($rp -like "*SPAWN TIMING build 26300.10251*") "the night's report carries the spawn timing line"
 $rp0 = New-HordeNightlyReport -Date "2026-12-12" -Repos @()
