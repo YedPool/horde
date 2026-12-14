@@ -12,8 +12,11 @@
            Find = 'nudge = $null; begin = $Waker.begin'
            Replace = 'nudge = $Waker.nudge; begin = $Waker.begin' }
         @{ Name = "the-view-keeps-the-exit"
-           Find = 'reserved = $Waker.reserved; exit = $null }'
-           Replace = 'reserved = $Waker.reserved; exit = $Waker.exit }' }
+           Find = 'reserved = $Waker.reserved; exit = $null; park = $null }'
+           Replace = 'reserved = $Waker.reserved; exit = $Waker.exit; park = $null }' }
+        @{ Name = "the-view-keeps-the-park"
+           Find = 'reserved = $Waker.reserved; exit = $null; park = $null }'
+           Replace = 'reserved = $Waker.reserved; exit = $null; park = $Waker.park }' }
         @{ Name = "the-view-names-the-real-waker"
            Find = '$script:HordeWakerViewOrigin[$name] = $Waker'
            Replace = '$script:HordeWakerViewOrigin[$name] = $Waker; Add-Member -InputObject $view -MemberType NoteProperty -Name "of" -Value $Waker' }
@@ -48,10 +51,10 @@
            Find = 'targets = $Waker.targets; state = $Waker.state; nudge = $null;'
            Replace = 'targets = $Waker.nudge; state = $Waker.state; nudge = $null;' }
         @{ Name = "the-view-source-is-the-nudge"
-           Find = 'source = $Waker.source; reserved = $Waker.reserved; exit = $null }'
-           Replace = 'source = $Waker.nudge; reserved = $Waker.reserved; exit = $null }' }
+           Find = 'source = $Waker.source; reserved = $Waker.reserved; exit = $null; park = $null }'
+           Replace = 'source = $Waker.nudge; reserved = $Waker.reserved; exit = $null; park = $null }' }
         @{ Name = "the-view-reserved-is-the-exit"
-           Find = 'source = $Waker.source; reserved = $Waker.reserved; exit = $null }'
-           Replace = 'source = $Waker.source; reserved = $Waker.exit; exit = $null }' }
+           Find = 'source = $Waker.source; reserved = $Waker.reserved; exit = $null; park = $null }'
+           Replace = 'source = $Waker.source; reserved = $Waker.exit; exit = $null; park = $null }' }
     )
 }

@@ -49,19 +49,24 @@
 #      nothing, stop at the end of your turn. Its message id is made from the hibernation and the
 #      session, so a repeated post is one.
 #   6. PARKING, bounded by -WaitMinutes (phase parking), each session one call of ONE per-session step
-#      (Invoke-HordeFleetParkSession, which the fleet's own park verb is to replace). A session is sent its exit command only when its
-#      PARKED file is there AND was written at or after its ask (an older one is last time's) AND the
-#      waker reads it idle=yes, boxEmpty=yes, midTurn=no - any unknown is "not yet" - AND, for an Orc,
-#      every Warg of it chosen here has exited. JUST BEFORE THE COMMAND the founder's typing is looked at
+#      (Invoke-HordeFleetParkSession). A session is parked only when its
+#      PARKED file is there AND was written at or after its ask (an older one is last time's) AND, for an
+#      Orc, every Warg of it chosen here has exited. JUST BEFORE THE PARK the founder's typing is looked at
 #      again, since the ask: if he typed, the session is still-awake for good in this run - never retried,
-#      never exited. The command goes through the waker port's Exit
-#      (wakers/Port.ps1), whose real adapter uses the fleet's checked path; it is never a kill. It is
-#      sent ONCE: after a submitted exit only the liveness reading is asked again, and a session whose
-#      box may hold the typed command (left-behind, killed, or an answer nobody could read) is never sent
-#      it again. A session is exited when the harness's liveness rule says its process is gone; its
+#      never exited. The park goes through the waker port's Park (wakers/Port.ps1), which is the fleet's own
+#      park verb run as hibernation (it waits for the session to be idle with an empty box, types /exit under
+#      the pane's send lock, waits on the session's own process, marks its record parked and writes the
+#      no-restore marker). It is never a kill. The verb's exit code is mapped in one place (the step):
+#      0 parked, 10 parked without its bookkeeping, 5/3/4/7/11 nothing typed so look again next time, 1 refused
+#      for good, 6/9 and anything else the process may yet go (looked at once more after the wait). It is
+#      sent ONCE: after a parked answer only the liveness reading is asked again, and a session whose box
+#      may hold the typed command is never sent it again. A session is exited when the harness's liveness rule says its process is gone; its
 #      history then holds the time, which a wake's narrowing rule reads (fleet/Wake.ps1, Get-HordeFleetSince).
-#   6b. A "DO NOT RESTORE" MARKER for each session that exited (the host's Mark, fleet/Port.ps1), so the
-#      terminal's session restore does not bring it back beside its wake. Written whole by rename.
+#   6b. A "DO NOT RESTORE" MARKER for each session that exited, so the terminal's session restore does not
+#      bring it back beside its wake. The park verb writes it (reason hibernated, the same file and members the
+#      host's Mark writes, so a wake's Unmark clears it); the host's Mark (fleet/Port.ps1) is called only for a
+#      session whose marker the park did not write (exit 10, or one found gone at the last look), so the two
+#      never both write it.
 #   7. THE DEADLINE, kept between sessions (the overshoot is at most one exit command): ONE LAST LIVENESS LOOK,
 #      by the call the wake watcher makes, at every session that was sent its exit command or may have been
 #      (a part-way or an unreadable answer): one whose process is gone is exited, with its no-restore marker,
@@ -276,40 +281,38 @@ function Get-HordeFleetTierExclusion {
     return $null
 }
 
-function Test-HordeFleetIdleToExit {
-    # May the exit command be sent, by the waker's full state (-State, its answer)? { ok; why }. Only
-    # idle=yes, boxEmpty=yes and midTurn=no are yes; any other word, and any unknown, is not yet.
-    param($State)
-    if ($null -eq $State -or "" + $State.state -cne "known") { return [pscustomobject]@{ ok = $false; why = ("its state could not be read: " + $(if ($null -ne $State) { "" + $State.reason } else { "no answer" })) } }
-    $v = $State.value
-    foreach ($pair in @(@("idle", "yes"), @("boxEmpty", "yes"), @("midTurn", "no"))) {
-        $p = $v.PSObject.Properties[$pair[0]]
-        $word = $(if ($null -ne $p) { "" + $p.Value } else { "unknown" })
-        if ($word -cne $pair[1]) { return [pscustomobject]@{ ok = $false; why = ("it is not yet idle with an empty box: " + $pair[0] + " is " + $word) } }
-    }
-    return [pscustomobject]@{ ok = $true; why = "" }
-}
-
 function Invoke-HordeFleetParkSession {
-    # THE ONE PER-SESSION STEP OF A HIBERNATION: PARKED file there -> idle with an empty box -> the exit
-    # command -> its process gone. Kept as one call on purpose: the fleet's own park verb is to do exactly
-    # these four (decided for this lane, 2026-10-16), and this function then becomes one call to it,
-    # through -Deps.Park, with no change to the loop that orders the sessions or to its tests.
-    # Answers { outcome; reason; fileSeen; said }:
-    #   parked    its process is gone (Invoke-HordeFleetHibernate records it exited, with the time)
+    # THE ONE PER-SESSION STEP OF A HIBERNATION: PARKED file there -> the founder's typing looked at again ->
+    # the park command (idle with an empty box, /exit, its process gone, its bookkeeping) -> the liveness reading.
+    # The park command is -Deps.ParkCommand, the waker port's Park: the fleet's park verb, which does the idle wait,
+    # the exit command and the process wait itself, so this step no longer polls the box.
+    # Answers { outcome; reason; fileSeen; said; exitMaybe; markerWritten }:
+    #   parked    its process is gone (Invoke-HordeFleetHibernate records it exited, with the time).
+    #             markerWritten: the park verb wrote its no-restore marker, so the caller does not
     #   not-yet   look again next time; reason says what it waits on
-    #   refused   final: its box may hold the typed command (left-behind, killed, or an answer nobody
-    #             could read), so nothing more is ever typed into it
+    #   refused   final: its box may hold the typed command (a park that left /exit in the box, was stopped
+    #             part-way, or answered nothing readable), or the verb refused it, so nothing more is typed
     # fileSeen: its PARKED file is there and newer than its ask. said: a line worth printing, or "".
     # -Request: { sessionId; label; cwd; parkedPath; askedAt; reason; others (ids that cannot be this
     # session under a new id); since (a process begun at or before it cannot be either); memo }. memo is
-    # this step's own memory between calls - { fileSeen; exitSent; blocked } - which the caller only keeps.
-    # -Deps: ParkedAt ($path), State ($sessionId), Exit ($sessionId, $reason), Agent (liveness).
+    # this step's own memory between calls - { fileSeen; exitSent; exitMaybe; markerWritten; blocked } - which
+    # the caller only keeps. exitSent now means "the park verb said the process went".
+    # -Deps: ParkedAt ($path), Typed, ParkCommand ($sessionId, $reason), Agent (liveness).
+    #
+    # THE EXIT CODES OF THE PARK VERB (wezfleet park, lib\Park.ps1), each to one answer:
+    #   0   parked, marker written            -> liveness reading, then parked (markerWritten)
+    #   10  exited, bookkeeping not written   -> the same, the caller writes the marker itself (said)
+    #   5   never idle in time, nothing typed -> not-yet: the next tick tries again
+    #   3 4 7 11  nothing typed (box holds text, box unreadable or lock, menu not "exit", target changed)
+    #             -> not-yet, like the waker's own exit refusal; the next try re-reads everything
+    #   1   refused at a gate, nothing typed (founder, role, no file, no process) -> refused for good
+    #   6 9 and any other code: /exit may be in the box or may have gone through -> refused, exitMaybe
     param([Parameter(Mandatory = $true)]$Request, [Parameter(Mandatory = $true)]$Deps)
     $m = $Request.memo
+    $flag = { param($name) $null -ne $m.PSObject.Properties[$name] -and $m.$name -eq $true }
     # exitMaybe: the exit command may be in the box or may have gone through, so the process may yet go; the
     # caller looks at it ONE LAST TIME after the wait (Invoke-HordeFleetHibernate, the deadline).
-    $ans = { param($o, $r, $said = "") [pscustomobject]@{ outcome = $o; reason = $r; fileSeen = [bool]$m.fileSeen; said = $said; exitMaybe = [bool]($m.exitSent -eq $true -or ($null -ne $m.PSObject.Properties["exitMaybe"] -and $m.exitMaybe -eq $true)) } }
+    $ans = { param($o, $r, $said = "") [pscustomobject]@{ outcome = $o; reason = $r; fileSeen = [bool]$m.fileSeen; said = $said; exitMaybe = [bool]((& $flag "exitSent") -or (& $flag "exitMaybe")); markerWritten = [bool](& $flag "markerWritten") } }
     if ("" + $m.blocked -ne "") { return (& $ans "refused" $m.blocked) }
     if (-not $m.fileSeen) {
         $at = & $Deps.ParkedAt $Request.parkedPath
@@ -317,20 +320,22 @@ function Invoke-HordeFleetParkSession {
         if ($at.ToUniversalTime() -lt ([datetime]$Request.askedAt).ToUniversalTime()) { return (& $ans "not-yet" "its PARKED file is older than its ask, so it is last time's") }
         $m.fileSeen = $true
     }
-    # SENT ONCE: after a submitted exit only the liveness reading is asked again.
-    if ($m.exitSent) {
-        # THE SAME LIVENESS CALL AS THE WATCHER'S (fleet/Asleep.ps1), process included: a harness that can tell
-        # that very process still running under another id needs it to say so (T-0216).
+    # THE SAME LIVENESS CALL AS THE WATCHER'S (fleet/Asleep.ps1), process included: a harness that can tell
+    # that very process still running under another id needs it to say so (T-0216). Asked after the park verb says
+    # the process went, and again each tick until it is stopped: the verb watched one pid, this watches the id.
+    $liveness = {
+        param($said = "")
         $v = & $Deps.Agent.verdict (& $Deps.Agent.snapshot) $Request.sessionId $Request.cwd @($Request.others) $Request.since (Get-HordeFleetMember $Request "process")
-        if ("" + $v.state -ceq "stopped") { return (& $ans "parked" "") }
-        return (& $ans "not-yet" ("it was sent its exit command and still runs: " + $v.reason))
+        if ("" + $v.state -ceq "stopped") { return (& $ans "parked" "" $said) }
+        return (& $ans "not-yet" ("it was parked and still runs: " + $v.reason) $said)
     }
-    $gate = Test-HordeFleetIdleToExit -State (& $Deps.State $Request.sessionId)
-    if (-not $gate.ok) { return (& $ans "not-yet" ("it parked, and " + $gate.why)) }
-    # THE FOUNDER'S TYPING, LOOKED AT AGAIN RIGHT BEFORE THE EXIT COMMAND (T-0216). Selection looked once, minutes
+    # SENT ONCE: after a parked answer only the liveness reading is asked again.
+    if ($m.exitSent) { return (& $liveness) }
+    # THE FOUNDER'S TYPING, LOOKED AT AGAIN RIGHT BEFORE THE PARK COMMAND (T-0216). Selection looked once, minutes
     # before: a session parks, sits idle with an empty box, and the founder may have started typing into it since.
     # The same check, for anything since the ask was sent. If he typed, the session is left running FOR GOOD in
     # this run - never retried, never exited. A reading that cannot be made is "not yet", and is made again.
+    # It stays here, in front of the one call that types: the park verb has no notion of what the founder said.
     $typedFor = Get-HordeFleetMember $Request "typedFor"
     if ($null -eq $typedFor -or $null -eq $Deps.PSObject.Properties["Typed"]) { return (& $ans "not-yet" "whether the founder typed into it since its ask cannot be checked, so it is not sent its exit command") }
     # THE LOOK STARTS WHERE THE SELECTION's OWN LOOK-BACK STARTED, not at the ask (review of PR 326): the record, the
@@ -345,17 +350,32 @@ function Invoke-HordeFleetParkSession {
         $m.blocked = "the founder typed into it at " + (Format-HordeFleetTime -At $hit.at) + ", since it was looked at for selection, so it is left running and never sent its exit command"
         return (& $ans "refused" $m.blocked)
     }
-    $sent = & $Deps.Exit $Request.sessionId $Request.reason
-    if ($null -ne $sent -and "" + $sent.state -ceq "known" -and "" + $sent.value.outcome -ceq "submitted") {
-        $m.exitSent = $true
-        return (& $ans "not-yet" "it was sent its exit command" "sent its exit command")
+    $sent = & $Deps.ParkCommand $Request.sessionId $Request.reason
+    # AN ANSWER NOBODY COULD READ, or a command stopped part-way: its box may hold /exit, and /exit may have gone
+    # through all the same - so its process is looked at once more after the wait.
+    $maybe = {
+        param($why)
+        $m | Add-Member -NotePropertyName "exitMaybe" -NotePropertyValue $true -Force
+        $m.blocked = $why + "; it is never sent the command again"
+        return (& $ans "refused" $m.blocked)
     }
-    if ($null -ne $sent -and "" + $sent.state -ceq "known" -and "" + $sent.value.outcome -ceq "refused") { return (& $ans "not-yet" ("its exit command was refused, nothing typed: " + $sent.value.reason)) }
-    # left-behind, killed, or an answer nobody could read: its box may hold the command, and the command may
-    # have gone through all the same - so its process is looked at once more after the wait.
-    $m | Add-Member -NotePropertyName "exitMaybe" -NotePropertyValue $true -Force
-    $m.blocked =$(if ($null -ne $sent -and "" + $sent.state -ceq "known") { "its exit command was " + $sent.value.outcome + ": " + $sent.value.reason } else { "what its exit command did is not known: " + $(if ($null -ne $sent) { "" + $sent.reason } else { "no answer" }) }) + "; it is never sent the command again"
-    return (& $ans "refused" $m.blocked)
+    if ($null -eq $sent -or "" + $sent.state -cne "known") { return (& $maybe ("what its park command did is not known: " + $(if ($null -ne $sent) { "" + $sent.reason } else { "no answer" }))) }
+    $v = $sent.value
+    $line = "" + $v.line
+    if ("" + $v.outcome -ceq "not-run") { return (& $ans "not-yet" ("its park command did not run, nothing was typed: " + $line)) }
+    if ("" + $v.outcome -ceq "killed") { return (& $maybe ("its park command was stopped part-way: " + $line)) }
+    $code = [int]$v.exit
+    if ($code -eq 0 -or $code -eq 10) {
+        $m.exitSent = $true
+        $m | Add-Member -NotePropertyName "markerWritten" -NotePropertyValue ($code -eq 0) -Force
+        return (& $liveness $(if ($code -eq 0) { "parked" } else { "parked, but " + $line }))
+    }
+    if (@(5, 3, 4, 7, 11) -contains $code) { return (& $ans "not-yet" ("its park command parked nothing, exit " + $code + ", nothing was typed: " + $line)) }
+    if ($code -eq 1) {
+        $m.blocked = "its park command refused it, nothing was typed, so it is left running: " + $line
+        return (& $ans "refused" $m.blocked)
+    }
+    return (& $maybe ("its park command answered exit " + $code + ", so /exit may be in its box or may have gone through: " + $line))
 }
 
 function Invoke-HordeFleetHibernate {
@@ -374,10 +394,8 @@ function Invoke-HordeFleetHibernate {
     #   ParkedFolder         the fleet's parked folder, absolute
     #   ParkedAt ($path)     the UTC time the file was last written, or $null when it is not there
     #   Post ($sessionId, $label, $body, $messageId)   answer, as fleet/Wake.ps1's
-    #   State ($sessionId)   the waker's full state answer (wakers/Port.ps1, Get-HordeWakeState -Full)
-    #   Exit ($sessionId, $reason)   the waker's exit answer (wakers/Port.ps1, Send-HordeWakeExit)
-    #   optional: Park ($request) in place of Invoke-HordeFleetParkSession, the one per-session step (the
-    #   fleet's park verb, when it comes); Caller () the session running this, or ""; PollMs, ProcessStart,
+    #   ParkCommand ($sessionId, $reason)   the waker's park answer (wakers/Port.ps1, Send-HordeWakePark)
+    #   optional: Park ($request) in place of Invoke-HordeFleetParkSession, the one per-session step; Caller () the session running this, or ""; PollMs, ProcessStart,
     #   Self (fleet/Wake.ps1's lock seams)
     # -Selector replaces the explicit-list one (header, step 2); -Names are what the selection says, and with none
     # every running Orc the registry puts in tier 2 is chosen. -Tier is 2, the only tier that sleeps: the gate
@@ -562,7 +580,7 @@ function Invoke-HordeFleetHibernate {
                 & $say ("  " + (Get-HordeFleetSessionName -Session $s) + ": still-awake - " + $why); & $tell $s.sessionId $label "still-awake" $why
                 continue
             }
-            $pending["" + $s.sessionId] = [pscustomobject]@{ session = $s; path = $path; askedAt = (& $Deps.Now); why = "it has not written its PARKED file yet"; memo = [pscustomobject]@{ fileSeen = $false; exitSent = $false; exitMaybe = $false; blocked = "" } }
+            $pending["" + $s.sessionId] = [pscustomobject]@{ session = $s; path = $path; askedAt = (& $Deps.Now); why = "it has not written its PARKED file yet"; memo = [pscustomobject]@{ fileSeen = $false; exitSent = $false; exitMaybe = $false; markerWritten = $false; blocked = "" } }
             & $say ("  asked " + (Get-HordeFleetSessionName -Session $s) + " to park in " + $path)
         }
         $record.phase = "parking"
@@ -577,10 +595,11 @@ function Invoke-HordeFleetHibernate {
         # the deadline.
         $park = $(if ($null -ne $Deps.PSObject.Properties["Park"]) { $Deps.Park } else { { param($req) Invoke-HordeFleetParkSession -Request $req -Deps $Deps } })
         # A SESSION'S EXIT, written in one place: its record, what is said, and its no-restore marker. Used by the
-        # pass that sees the process gone and by the last look after the wait.
+        # pass that sees the process gone and by the last look after the wait. -$markerDone: the park verb wrote the
+        # marker already (same file, reason hibernated), so it is not written a second time.
         $doubtful = @{}
         $markExited = {
-            param($s)
+            param($s, $markerDone = $false)
             $sid = "" + $s.sessionId
             $name = Get-HordeFleetSessionName -Session $s
             Add-HordeFleetState -Session $s -State "exited" -At (& $Deps.Now)
@@ -591,7 +610,7 @@ function Invoke-HordeFleetHibernate {
             # session that exited, so a still-awake one is never barred from a restore it may need. The host
             # writes it whole by rename (fleet/Port.ps1, Mark); one that cannot be written is said, and the
             # exit stands - a wake removes the marker (Release), and an unwritten one bars nothing.
-            $mark = $(if ($null -ne $Deps.Host -and $null -ne $Deps.Host.PSObject.Properties["mark"]) { $Deps.Host.mark } else { $null })
+            $mark = $(if (-not $markerDone -and $null -ne $Deps.Host -and $null -ne $Deps.Host.PSObject.Properties["mark"]) { $Deps.Host.mark } else { $null })
             if ($null -ne $mark) {
                 $mk = $null
                 try { $mk = & $mark $sid "hibernated" (& $Deps.Now) } catch { $mk = New-HordeUnknown -Reason ("" + $_.Exception.Message) }
@@ -626,7 +645,7 @@ function Invoke-HordeFleetHibernate {
                 if ("" + $step.said -ne "") { & $say ("  " + $name + ": " + $step.said) }
                 $p.why = "" + $step.reason
                 if ("" + $step.outcome -ceq "parked") {
-                    & $markExited $s
+                    & $markExited $s ($null -ne $step.PSObject.Properties["markerWritten"] -and $step.markerWritten -eq $true)
                 } elseif ("" + $step.outcome -ceq "refused") {
                     # Final: nothing more is ever typed into that box. A session whose exit command may have gone
                     # through is not told still-awake yet: its process may yet go, and is looked at once more after
@@ -658,7 +677,7 @@ function Invoke-HordeFleetHibernate {
                 $sid = "" + $s.sessionId
                 $v = $null
                 if ($null -ne $fresh) { try { $v = & $Deps.Agent.verdict $fresh $sid ("" + $s.cwd) @($recordIds | Where-Object { $_ -cne $sid }) $since (Get-HordeFleetMember $s "process") } catch { $v = $null } }
-                if ($null -ne $v -and "" + $v.state -ceq "stopped") { & $markExited $s }
+                if ($null -ne $v -and "" + $v.state -ceq "stopped") { & $markExited $s ($pending.ContainsKey($sid) -and $pending[$sid].memo.markerWritten -eq $true) }
             }
         }
         foreach ($s in $ordered) {

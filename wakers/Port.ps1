@@ -113,6 +113,17 @@
 #            the session was not as required, or the caller may not), left-behind (typed and NOT
 #            removed: the box now holds it) or killed (stopped part-way: the box may hold it). Only
 #            refused may be asked again. -Reason is one line saying why, kept on the waker's record.
+#   Park     param([string]$Id, [string]$Reason)  -> known { id; outcome; exit; line }, or unknown. PARKS
+#            THE SESSION FOR A HIBERNATION through the fleet's own park verb, which does what Exit does and
+#            the rest: it waits (bounded) for the box to be empty and the session idle, types the exit
+#            command under the pane's send lock after looking at the process and the pane's occupant again,
+#            waits on the session's own process, marks the session's record parked and writes the terminal's
+#            no-restore marker (reason hibernated). It is never a kill. The waker bounds its own call
+#            so that the whole park fits inside the waker's deadline for it. outcome is ran (the verb
+#            finished: exit is its exit code, line its one result line), not-run (the verb did not start, so
+#            nothing was typed) or killed (stopped part-way: the box may hold the exit command). exit is a
+#            whole number, required for ran and not asked for the others. What each exit code means is the
+#            caller's (fleet/Hibernate.ps1 maps them), since it is the fleet's contract, not the port's.
 # role is warchief, orc, warg or unknown; parent is a session id or "". unreadCount is a whole number,
 # 0 or more; oldestUnreadAt is a [datetime] of kind Utc or Local, required when unreadCount is above 0. outcome is woken, busy,
 # unreachable, nothing (the mail was taken before the nudge, so nobody was rung) or killed (the waker
@@ -207,6 +218,7 @@ function Register-HordeWaker {
         [scriptblock]$Source = $null,
         [scriptblock]$Reserved = $null,
         [scriptblock]$Exit = $null,
+        [scriptblock]$Park = $null,
         [string]$Folder = ""
     )
     $from = $Folder
@@ -222,7 +234,7 @@ function Register-HordeWaker {
     if ($script:HordeWakers.ContainsKey($Name)) {
         throw ("waker '" + $Name + "' is already registered, from " + $script:HordeWakers[$Name].folder + "; the first registration stands")
     }
-    $w = [pscustomobject]@{ PSTypeName = "Horde.Waker"; name = $Name; folder = $from; capabilities = $caps; targets = $Targets; state = $State; nudge = $Nudge; begin = $Begin; confirm = $Confirm; source = $Source; reserved = $Reserved; exit = $Exit }
+    $w = [pscustomobject]@{ PSTypeName = "Horde.Waker"; name = $Name; folder = $from; capabilities = $caps; targets = $Targets; state = $State; nudge = $Nudge; begin = $Begin; confirm = $Confirm; source = $Source; reserved = $Reserved; exit = $Exit; park = $Park }
     $script:HordeWakers[$Name] = $w
     return $w
 }
@@ -372,9 +384,9 @@ function Test-HordeWakerRegistered {
 }
 
 function Get-HordeWakerReadOnly {
-    # THE WAKER A RUN THAT MUST NOT NUDGE IS HANDED (T-0116): the registered waker with no nudge and no exit.
+    # THE WAKER A RUN THAT MUST NOT NUDGE IS HANDED (T-0116): the registered waker with no nudge, no exit and no park.
     # Its targets, state, confirm and the rest read exactly as the real one's do, because they ARE the real
-    # one's script blocks; its nudge and its exit are $null, so Send-HordeWakeNudge and Send-HordeWakeExit
+    # one's script blocks; its nudge, its exit and its park are $null, so Send-HordeWakeNudge, Send-HordeWakeExit and Send-HordeWakePark
     # refuse it, and no member of the object leads back to the real waker (the origin is kept in a table here). A shadow run was handed the real waker and was kept from nudging by
     # one runtime branch in core/Wake.ps1 alone; take that branch out and it typed into live sessions.
     # Now the branch is a second guard. The same view is returned every time, and the port accepts it as
@@ -385,7 +397,7 @@ function Get-HordeWakerReadOnly {
     $name = [string]$Waker.name
     if ($script:HordeWakerViews.ContainsKey($name) -and [object]::ReferenceEquals($script:HordeWakerViews[$name], $Waker)) { return $Waker }
     if (-not $script:HordeWakerViews.ContainsKey($name) -or -not [object]::ReferenceEquals($script:HordeWakerViewOrigin[$name], $Waker)) {
-        $view = [pscustomobject]@{ PSTypeName = "Horde.Waker"; name = $Waker.name; folder = $Waker.folder; capabilities = $Waker.capabilities; targets = $Waker.targets; state = $Waker.state; nudge = $null; begin = $Waker.begin; confirm = $Waker.confirm; source = $Waker.source; reserved = $Waker.reserved; exit = $null }
+        $view = [pscustomobject]@{ PSTypeName = "Horde.Waker"; name = $Waker.name; folder = $Waker.folder; capabilities = $Waker.capabilities; targets = $Waker.targets; state = $Waker.state; nudge = $null; begin = $Waker.begin; confirm = $Waker.confirm; source = $Waker.source; reserved = $Waker.reserved; exit = $null; park = $null }
         $script:HordeWakerViewOrigin[$name] = $Waker
         $script:HordeWakerViews[$name] = $view
     }
@@ -514,6 +526,52 @@ function Send-HordeWakeExit {
     if ($exitWhy -cmatch "[`r`n]") { return (New-HordeUnknown -Reason ("waker '" + $Waker.name + "' answered the exit of " + $Id + " with a reason holding a line break")) }
     if ($outcome.value -cne "submitted" -and $exitWhy.Trim() -eq "") { return (New-HordeUnknown -Reason ("waker '" + $Waker.name + "' answered the exit of " + $Id + " " + $outcome.value + " without saying why")) }
     return (New-HordeKnown -Value ([pscustomobject]@{ id = $Id; outcome = [string]$outcome.value; reason = $exitWhy; at = $when }) -ObservedAt $a.observedAt)
+}
+
+# What a Park answers (ADAPTER CONTRACT, Park).
+$script:HordeWakerParkOutcomes = @("ran", "not-run", "killed")
+
+function Test-HordeWakerParks {
+    # Can this waker park a session (ADAPTER CONTRACT, Park)?
+    param($Waker)
+    return ((Test-HordeWakerRegistered $Waker) -and $null -ne $Waker.park)
+}
+
+function Send-HordeWakePark {
+    # Ask -Waker to park one session for a hibernation: known { id; outcome; exit; line; at }, or unknown with the
+    # reason - which a caller must read as "its exit command may have been typed" and never ask again. WHETHER to
+    # is not decided here: fleet/Hibernate.ps1 decides, from the PARKED file and the founder's typing.
+    param($Waker, [string]$Id, [string]$Reason = "")
+    if (-not (Test-HordeWakerRegistered $Waker)) { return (New-HordeUnknown -Reason ("waker '" + (Get-HordeWakerLabel $Waker) + "' is not registered through Register-HordeWaker, so nobody was asked to park")) }
+    if ($null -eq $Waker.park) { return (New-HordeUnknown -Reason ("waker '" + $Waker.name + "' cannot park a session")) }
+    if (-not (Test-HordeWakerSessionId $Id)) { return (New-HordeUnknown -Reason ("'" + $Id + "' is not a session id, so waker '" + $Waker.name + "' was not asked to park it")) }
+    if ($Reason.Trim() -eq "" -or $Reason -cmatch '[\x00-\x1F]') { return (New-HordeUnknown -Reason "a park is asked for with one line of reason, and this one is empty or holds a control character; nothing was asked") }
+    try { $a = & $Waker.park $Id $Reason }
+    catch { return (New-HordeUnknown -Reason ("waker '" + $Waker.name + "' failed to park " + $Id) -ErrorRecord $_) }
+    $first = ConvertFrom-HordeWakerAnswer -Answer $a -What ("the park of " + $Id) -Waker $Waker.name
+    if (-not $first.ok) { return $first.answer }
+    $v = $a.value
+    if (-not (Test-HordeWakerRecord $v)) { return (New-HordeUnknown -Reason ("waker '" + $Waker.name + "' answered the park of " + $Id + " with something that is not an object")) }
+    $said = Get-HordeWakerMember $v "id"
+    if (-not $said.has -or $said.value -isnot [string] -or $said.value -cne $Id) { return (New-HordeUnknown -Reason ("waker '" + $Waker.name + "' was asked to park " + $Id + " and did not answer about it")) }
+    $outcome = Get-HordeWakerMember $v "outcome"
+    if (-not $outcome.has -or $outcome.value -isnot [string] -or $script:HordeWakerParkOutcomes -cnotcontains $outcome.value) { return (New-HordeUnknown -Reason ("waker '" + $Waker.name + "' answered the park of " + $Id + " with an outcome that is not one of " + ($script:HordeWakerParkOutcomes -join ", "))) }
+    $code = Get-HordeWakerMember $v "exit"
+    $exitCode = -1
+    if ($outcome.value -ceq "ran") {
+        if (-not $code.has -or ($code.value -isnot [int] -and $code.value -isnot [long])) { return (New-HordeUnknown -Reason ("waker '" + $Waker.name + "' answered the park of " + $Id + " ran without an exit code that is a whole number")) }
+        $exitCode = [int]$code.value
+    }
+    $at = Get-HordeWakerMember $v "at"
+    if (-not $at.has -or $at.value -isnot [datetime]) { return (New-HordeUnknown -Reason ("waker '" + $Waker.name + "' answered the park of " + $Id + " with a time that is not a time")) }
+    $when = ConvertTo-HordeWakerUtc $at.value
+    if ($null -eq $when) { return (New-HordeUnknown -Reason ("waker '" + $Waker.name + "' answered the park of " + $Id + " with a time with no zone")) }
+    $line = ""
+    $l = Get-HordeWakerMember $v "line"
+    if ($l.has -and $null -ne $l.value) { $line = "$($l.value)" }
+    if ($line -cmatch "[`r`n]") { return (New-HordeUnknown -Reason ("waker '" + $Waker.name + "' answered the park of " + $Id + " with a line holding a line break")) }
+    if ($outcome.value -cne "ran" -and $line.Trim() -eq "") { return (New-HordeUnknown -Reason ("waker '" + $Waker.name + "' answered the park of " + $Id + " " + $outcome.value + " without saying why")) }
+    return (New-HordeKnown -Value ([pscustomobject]@{ id = $Id; outcome = [string]$outcome.value; exit = $exitCode; line = $line; at = $when }) -ObservedAt $a.observedAt)
 }
 
 function Start-HordeWakePass {
