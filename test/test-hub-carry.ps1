@@ -65,55 +65,97 @@ function New-NodeHome {
 }
 function Start-Dialler {
     # The node's dialling loop in a second runspace, acting through the real act path; it dials at once.
-    param([string]$HubEndpoint, $NodeHome, [int]$MaxDials = 1, [int]$ActDelayMs = 0, $Counter, [int]$DialDelayMs = 0, [int]$RedialDelayMs = 0)
+    param([string]$HubEndpoint, $NodeHome, [int]$MaxDials = 1, [int]$ActDelayMs = 0, $Counter, [int]$DialDelayMs = 0, [int]$RedialDelayMs = 0, [switch]$HoldFirstAct)
     $ps = [PowerShell]::Create()
-    # The runspace sets $ready["at"] (UTC ticks) once it has loaded the product, just before its first dial.
+    # The runspace sets $ready["at"] (UTC ticks) once it has loaded the product, just before its first dial,
+    # and $ready["redialAt"] when it begins its second.
     $ready = [hashtable]::Synchronized(@{})
+    # With -HoldFirstAct the node's first act waits for $gate["release"] and says "held" and "freed" (dial-peer.ps1).
+    $gate = $null; if ($HoldFirstAct) { $gate = [hashtable]::Synchronized(@{}) }
     $began = [datetime]::UtcNow.Ticks
     [void]$ps.AddCommand((Join-Path $fx "dial-peer.ps1")).AddParameter("Root", $root).AddParameter("HubEndpoint", $HubEndpoint).AddParameter("DeviceId", $device).AddParameter("ViewPath", $viewPath).AddParameter("Preamble", ("horde-attach 1 " + $device)).AddParameter("MaxDials", $MaxDials).AddParameter("IdleTimeoutMs", 20000).AddParameter("JournalRoot", $NodeHome.journal).AddParameter("ActWorldHome", $NodeHome.home).AddParameter("ActDelayMs", $ActDelayMs).AddParameter("IntervalMs", 200).AddParameter("Counter", $Counter).AddParameter("Ready", $ready).AddParameter("FirstDialDelayMs", $DialDelayMs).AddParameter("RedialDelayMs", $RedialDelayMs)
-    return [pscustomobject]@{ ps = $ps; h = $ps.BeginInvoke(); ready = $ready; began = $began }
+    if ($null -ne $gate) { [void]$ps.AddParameter("FirstActGate", $gate) }
+    # rs: the runspace, kept so a suite can see it closed after the PowerShell object is disposed.
+    return [pscustomobject]@{ ps = $ps; rs = $ps.Runspace; h = $ps.BeginInvoke(); ready = $ready; gate = $gate; began = $began; stopped = $false }
 }
 function Wait-Dialler {
     # Blocks until the node's runspace has loaded the product and is about to dial (dial-peer.ps1 sets
     # Ready["at"]). The hub's window must not start before: a runspace takes 2 to 7 s to start on this box
     # (measured 2026-12-14), longer than the 3 s window, and a window that closes on nothing carries nothing.
-    param($Node, [int]$LimitMs = 60000)
+    # The same wait serves any other signal the node gives (-Table "ready" or "gate", -Key): a signal, never a
+    # sleep of a guessed length, so the case does not depend on how fast the box is (T-0384).
+    param($Node, [int]$LimitMs = 60000, [string]$Table = "ready", [string]$Key = "at", [string]$What = "ready to dial")
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    while ($null -eq $Node.ready["at"]) {
-        if ($Node.h.IsCompleted) { throw ("the node's dialler ended before it was ready to dial: " + (@($Node.ps.Streams.Error) -join " | ")) }
-        if ($sw.ElapsedMilliseconds -ge $LimitMs) { throw ("the node's dialler was not ready to dial within " + $LimitMs + " ms") }
+    while ($null -eq $Node.$Table[$Key]) {
+        if ($Node.h.IsCompleted) { throw ("the node's dialler ended before it was " + $What + ": " + (@($Node.ps.Streams.Error) -join " | ")) }
+        if ($sw.ElapsedMilliseconds -ge $LimitMs) { throw ("the node's dialler was not " + $What + " within " + $LimitMs + " ms") }
         Start-Sleep -Milliseconds 20
     }
 }
 function Stop-Dialler {
-    param($Node)
+    # -Abort: the node is not to be waited for (the helper failed): stop its runspace now.
+    param($Node, [switch]$Abort)
+    if ($Node.stopped) { return $null }
     $out = $null
-    if ($Node.h.AsyncWaitHandle.WaitOne(60000)) { try { $out = @($Node.ps.EndInvoke($Node.h)) } catch { Write-Host ("         node side: " + $_.Exception.Message) -ForegroundColor Red } } else { try { $Node.ps.Stop() } catch { } }
-    foreach ($e in @($Node.ps.Streams.Error)) { Write-Host ("         node side error: " + $e) -ForegroundColor DarkYellow }
+    if (-not $Abort -and $Node.h.AsyncWaitHandle.WaitOne(60000)) { try { $out = @($Node.ps.EndInvoke($Node.h)) } catch { Write-Host ("         node side: " + $_.Exception.Message) -ForegroundColor Red } } else { try { $Node.ps.Stop() } catch { } }
+    if (-not $Abort) { foreach ($e in @($Node.ps.Streams.Error)) { Write-Host ("         node side error: " + $e) -ForegroundColor DarkYellow } }
     $Node.ps.Dispose()
+    $Node.stopped = $true
     return (@($out | Where-Object { $null -ne $_ -and $null -ne $_.PSObject.Properties["dials"] }) | Select-Object -First 1)
 }
-function Invoke-Rounds {
+function Invoke-RoundsCore {
     # The hub's serve loop for -Rounds rounds against a node that dials -MaxDials times: { outs; node; acts }.
-    param($NodeHome, [string]$ActDir, [int]$Rounds = 1, [int]$MaxDials = 1, [int]$IntervalMs = 3000, [int]$WindowMs = 3000, [int]$ActDelayMs = 0, [int]$ActTimeoutMs = 30000, $Admit = $admitDevice, [int]$DialDelayMs = 0, [int]$RedialDelayMs = 0)
+    # Throws when the node never gets ready; the node's runspace is then stopped (the finally), never left running.
+    #
+    # -HoldFirstAct: the node's first act waits for the suite instead of running a fixed time, and the hub's
+    # rounds run in two calls, each of its own act timeout. Round 1 is given up on at -ActTimeoutMs while the
+    # node is still in its act (the lost answer, whatever the box's speed); the suite then frees the node and
+    # waits for its SIGNAL that it is dialling again before the hub's next round starts, which is served with
+    # -LaterActTimeoutMs, so no step waits on the clock alone (the old fixed timings met a 3 to 10 s runspace
+    # and a 0.6 to 1.3 s act on this box, 2026-12-14: T-0384).
+    param($NodeHome, [string]$ActDir, [int]$Rounds = 1, [int]$MaxDials = 1, [int]$IntervalMs = 3000, [int]$WindowMs = 3000, [int]$ActDelayMs = 0, [int]$ActTimeoutMs = 30000, $Admit = $admitDevice, [int]$DialDelayMs = 0, [int]$RedialDelayMs = 0, [switch]$HoldFirstAct, [int]$LaterActTimeoutMs = 30000, [int]$ReadyLimitMs = 60000)
     $ep = "hub-carry-" + [guid]::NewGuid().ToString("N").Substring(0, 12)
     $l = Start-HordeTransportListener -Transport $mem -Endpoint $ep
     if ($l.state -cne "known") { throw ("the test hub could not listen: " + $l.reason) }
     $count = [hashtable]::Synchronized(@{ acts = 0 })
     $mr = Join-Path $work ("mirror-" + [guid]::NewGuid().ToString("N").Substring(0, 6))
+    $node = $null
+    $actingWhenGaveUp = $false
     try {
-        $node = Start-Dialler -HubEndpoint $ep -NodeHome $NodeHome -MaxDials $MaxDials -ActDelayMs $ActDelayMs -Counter $count -DialDelayMs $DialDelayMs -RedialDelayMs $RedialDelayMs
-        Wait-Dialler -Node $node
-        $served = @(Invoke-HordeHubServe -Nodes @() -Root $mr -Hub $hub -Contract $contract -Rounds $Rounds -IntervalMs $IntervalMs -DialWindowMinMs $WindowMs -TimeoutMs 20000 -Listener $l.value -Admit $Admit -ActDir $ActDir -ActTimeoutMs $ActTimeoutMs)
+        $node = Start-Dialler -HubEndpoint $ep -NodeHome $NodeHome -MaxDials $MaxDials -ActDelayMs $ActDelayMs -Counter $count -DialDelayMs $DialDelayMs -RedialDelayMs $RedialDelayMs -HoldFirstAct:$HoldFirstAct
+        $script:lastDialler = $node
+        Wait-Dialler -Node $node -LimitMs $ReadyLimitMs
+        $firstRounds = $Rounds; if ($HoldFirstAct) { $firstRounds = 1 }
+        $served = @(Invoke-HordeHubServe -Nodes @() -Root $mr -Hub $hub -Contract $contract -Rounds $firstRounds -IntervalMs $IntervalMs -DialWindowMinMs $WindowMs -TimeoutMs 20000 -Listener $l.value -Admit $Admit -ActDir $ActDir -ActTimeoutMs $ActTimeoutMs)
+        if ($HoldFirstAct) {
+            # The hub has given up on the first answer. The node must be in its act, and still there.
+            Wait-Dialler -Node $node -Table "gate" -Key "held" -What "in its first act"
+            $actingWhenGaveUp = ($null -eq $node.gate["freed"])
+            $node.gate["release"] = $true
+            Wait-Dialler -Node $node -Key "redialAt" -What "dialling again"
+            if ($Rounds -gt 1) { $served += @(Invoke-HordeHubServe -Nodes @() -Root $mr -Hub $hub -Contract $contract -Rounds ($Rounds - 1) -IntervalMs $IntervalMs -DialWindowMinMs $WindowMs -TimeoutMs 20000 -Listener $l.value -Admit $Admit -ActDir $ActDir -ActTimeoutMs $LaterActTimeoutMs) }
+        }
         $nd = Stop-Dialler $node
-    } finally { Stop-HordeTransportListener -Listener $l.value }
+    } finally {
+        Stop-HordeTransportListener -Listener $l.value
+        if ($null -ne $node) { $null = Stop-Dialler $node -Abort }
+    }
     # Every outcome a round reports is one line of text, as hub serve prints them (never an array in one).
     $raw = @($served | ForEach-Object { $_.outcomes })
     # How long after the node was started its runspace was ready to dial (-1: it never said).
     $dialStartMs = -1; if ($null -ne $node.ready["at"]) { $dialStartMs = [int](([long]$node.ready["at"] - [long]$node.began) / 10000) }
     # How long after that first dial the node began its second (-1: it never did).
     $redialMs = -1; if ($null -ne $node.ready["redialAt"]) { $redialMs = [int](([long]$node.ready["redialAt"] - [long]$node.ready["at"]) / 10000) }
-    return [pscustomobject]@{ dialStartMs = $dialStartMs; redialMs = $redialMs; outs = @($raw | ForEach-Object { $_ }); lines = (@($raw | Where-Object { $_ -isnot [string] }).Count -eq 0); node = $nd; acts = [int]$count["acts"]; mirror = $mr }
+    return [pscustomobject]@{ dialStartMs = $dialStartMs; redialMs = $redialMs; outs = @($raw | ForEach-Object { $_ }); lines = (@($raw | Where-Object { $_ -isnot [string] }).Count -eq 0); node = $nd; acts = [int]$count["acts"]; mirror = $mr; actingWhenGaveUp = $actingWhenGaveUp }
+}
+function Invoke-Rounds {
+    # Invoke-RoundsCore for the cases: an error is one the suite counts (never an uncaught throw that leaves the
+    # caller reading the PREVIOUS case's $r) and the result is empty, so every check after it fails.
+    try { return (Invoke-RoundsCore @args) }
+    catch {
+        Register-HordeSuiteError $_
+        return [pscustomobject]@{ dialStartMs = -1; redialMs = -1; outs = @(); lines = $false; node = $null; acts = -1; mirror = (Join-Path $work "no-such-mirror"); actingWhenGaveUp = $false }
+    }
 }
 function Spawn-Args { param([string]$Label = "E") return [pscustomobject][ordered]@{ label = $Label; role = "orc"; runId = "20261011-120000-carry"; profile = "alpha"; repoId = "github.com/example/app"; prompt = [pscustomobject]@{ text = "read the plan" }; closeOn = "proof"; title = "carried orc"; permission = "edits" } }
 function Queue { param([string]$Dir, [string]$Verb, $Arguments, [string]$To = $device, [string]$Id = "") $r = New-HordeHubActRecord -Verb $Verb -DeviceId $To -Arguments $Arguments -Via "dialled"; if ($Id -ne "") { $r.requestId = $Id }; Write-HordeHubActRecord -Dir $Dir -Record $r; return $r }
@@ -154,6 +196,16 @@ try {
     $doneS = @($qS | ForEach-Object { Rec $actsS $_ } | Where-Object { "$($_.answer.state)" -ceq "done" })
     Check ($rS.dialStartMs -ge 4000) ("CONTROL: the node's first dial really came after the 3 s window would have closed (ready " + $rS.dialStartMs + " ms after it started)")
     Check ($doneS.Count -eq 3 -and $rS.acts -eq 3) ("a node slow to start has its three requests carried in that ONE call (" + $doneS.Count + " done, " + $rS.acts + " acts; " + (($rS.outs | Select-Object -Last 2) -join " | ") + ")")
+
+    Write-Host ""
+    Write-Host "--- a node that never gets ready is said so, and its runspace is stopped, not left running (T-0384) ---" -ForegroundColor Cyan
+    # A dialler that holds its first dial back for 30 s, against a 1.5 s bound on the wait.
+    $script:lastDialler = $null
+    $never = ""
+    try { $null = Invoke-RoundsCore -NodeHome (New-NodeHome) -ActDir (Join-Path $work "acts-never") -DialDelayMs 30000 -ReadyLimitMs 1500 } catch { $never = "$($_.Exception.Message)" }
+    $ld = $script:lastDialler
+    Check ($never -ceq "the node's dialler was not ready to dial within 1500 ms") ("a dialler that never says it is ready fails with a clear message (" + $never + ")")
+    Check ($null -ne $ld -and $ld.h.IsCompleted -and "$($ld.rs.RunspaceStateInfo.State)" -ceq "Closed") ("and its runspace is stopped and closed, none left running (" + $(if ($null -ne $ld) { "$($ld.rs.RunspaceStateInfo.State), finished " + $ld.h.IsCompleted } else { "no dialler started" }) + ")")
 
     Write-Host ""
     Write-Host "--- a close goes by the process the spawn's answer named ---" -ForegroundColor Cyan
@@ -233,13 +285,16 @@ try {
     $qp = Queue $acts "session.spawn" (Spawn-Args "P")
     Start-Sleep -Milliseconds 20
     $qn = Queue $acts "session.spawn" (Spawn-Args "R")
-    # The node takes 4 s over its first act; the hub waits 1 s for an answer. The node redials after its link ends.
-    $r = Invoke-Rounds -NodeHome $nh -ActDir $acts -Rounds 2 -MaxDials 2 -IntervalMs 4000 -ActDelayMs 4000 -ActTimeoutMs 1000 -RedialDelayMs 5000
+    # The node stays in its first act until the suite frees it; the hub waits 1 s for that answer, so it is lost to
+    # the act timeout with the node still acting. Round 2 starts when the node SAYS it is dialling again, and
+    # is served with a long act timeout, so the second link's answers are not near the 1 s bound. The node is
+    # also 5 s late to redial, a box as slow as the suite met on 2026-12-14 (runspace load 3 to 10 s, an act of
+    # 0.6 to 1.3 s): a case that waited on the clock alone lost the second link in 5 of 8 probe runs (T-0384).
+    $r = Invoke-Rounds -NodeHome $nh -ActDir $acts -Rounds 2 -MaxDials 2 -IntervalMs 2000 -WindowMs 2000 -ActTimeoutMs 1000 -HoldFirstAct -RedialDelayMs 5000
     $pr = Rec $acts $qp
     $nr = Rec $acts $qn
-    # A box this slow is what the suite met on 2026-12-14 (runspace load 3 to 10 s): the redial comes later than
-    # round 2's whole window, so a case that waits on the clock alone cannot see the node's second link.
-    Check ($r.redialMs -ge 5000) ("CONTROL: the node's redial really was late, longer than the round's whole window (" + $r.redialMs + " ms after its first dial)")
+    Check ($r.actingWhenGaveUp) "CONTROL: the hub gave up on the first answer while the node was still in that act, so the answer really was lost to the timeout"
+    Check ($r.redialMs -ge 5000) ("CONTROL: the node's redial really was late, longer than a round's whole window (" + $r.redialMs + " ms after its first dial)")
     Check (@($r.outs | Where-Object { $_ -clike "*UNKNOWN*" }).Count -eq 1 -and "$($nr.answer.state)" -ceq "done" -and "$($nr.note)" -eq "" -and @($nr.sentAt).Count -eq 1) ("after a lost answer nothing more goes on that link: the request behind it waits for the next link and is answered there, plainly (" + "$($nr.answer.state) sent " + @($nr.sentAt).Count + "; $($nr.note)" + ")")
     Check (@($r.outs | Where-Object { $_ -clike "*UNKNOWN session.spawn request $($qp.requestId)*never sends it blind*" }).Count -eq 1) ("the lost answer is said UNKNOWN, and that it will not be sent blind (" + (@($r.outs | Where-Object { $_ -clike "*$($qp.requestId)*" }) -join " | ") + ")")
     Check ("$($pr.answer.state)" -ceq "done" -and "$($pr.note)" -clike "*settled from the node's journal*") ("the next link asks request.status and settles it from the node's journal (" + "$($pr.answer.state); $($pr.note)" + ")")
