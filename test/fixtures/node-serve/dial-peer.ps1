@@ -30,7 +30,12 @@ param(
     $Counter = $null,
     [string]$ActWorldHome = "",
     [int]$ActDelayMs = 0,
-    [int]$IntervalMs = 100
+    [int]$IntervalMs = 100,
+    # A synchronized hashtable the suite waits on: "at" (UTC ticks) is set once this runspace has loaded the
+    # product and is about to make its first dial, so the suite starts the hub's window only then (T-0384).
+    $Ready = $null,
+    # Holds the first dial back that long after loading, standing in for a runspace slow to start.
+    [int]$FirstDialDelayMs = 0
 )
 $ErrorActionPreference = "Stop"
 foreach ($f in @("Tristate", "Platform", "Namespace", "NodeDeliverTo")) { . (Join-Path $Root ("core\" + $f + ".ps1")) }
@@ -83,7 +88,9 @@ if ($ActWorldHome -ne "") {
 $messaging = $null
 if ($MessagingHome -ne "") { $messaging = New-HordeNodeMessaging -Root $Root -HordeHome $MessagingHome -GetView $getView }
 $lines = New-Object System.Collections.ArrayList
-$log = { param($Line) [void]$lines.Add($Line) }
+if ($FirstDialDelayMs -gt 0) { Start-Sleep -Milliseconds $FirstDialDelayMs }
+if ($null -ne $Ready) { $Ready["at"] = [datetime]::UtcNow.Ticks }
+$log ={ param($Line) [void]$lines.Add($Line) }
 $r = Invoke-HordeNodeDial -Transport $viaAttach -Endpoint $HubEndpoint -Manifest $manifest -Namespace $ns -GetView $getView -JournalRoot $JournalRoot -Act $act -Messaging $messaging -ReadOnly:$ReadOnly -MaxDials $MaxDials -IdleTimeoutMs $IdleTimeoutMs -IntervalMs $IntervalMs -Log $log
 $r | Add-Member -NotePropertyName log -NotePropertyValue $lines.ToArray()
 return $r
