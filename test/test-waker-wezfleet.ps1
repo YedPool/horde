@@ -814,12 +814,15 @@ Check (Test-HordeWakerParks $w) "this waker can park a session"
 Check ($e.state -ceq "known" -and $e.value.outcome -ceq "ran" -and $e.value.exit -eq 0 -and $e.value.id -ceq (Sid 9) -and "$($e.value.line)".Contains("PARKED")) ("exit 0 is ran, exit 0, with the verb's own line (" + $e.state + " " + $(if ($e.state -ceq "known") { "" + $e.value.exit + " " + $e.value.line } else { $e.reason }) + ")")
 Check ((@(Get-Asked $state)[-1]) -ceq ("park " + (Sid 9) + " -Hibernate -Reason " + $why + " -TimeoutSeconds 30")) ("the fleet's park is asked as hibernation, with the reason and a 30 s bound for each of its waits, each one argument (" + (@(Get-Asked $state)[-1]) + ")")
 $dl = @(Get-Variable -Scope Script | Where-Object { $_.Name -like "*WakerDeadlines" -and $_.Value -is [hashtable] -and $_.Value.ContainsKey("parkTimeout") })[0].Value
-Check ($dl.parkTimeout -eq 30 -and $dl.park -ge (2 * $dl.parkTimeout + 30 + 30)) ("the waker's deadline for a park (" + $dl.park + " s) holds the verb's two waits, its 30 s lock wait and 30 s of the box verb, so it never stops a park still inside its own bounds")
+Check ($dl.parkTimeout -eq 30 -and $dl.park -ge (2 * $dl.parkTimeout + 30 + 30 + 20)) ("the waker's deadline for a park (" + $dl.park + " s) holds the verb's two full waits (after a maybe it waits the whole bound), its 30 s lock wait, 30 s of the box verb and 20 s to start, so it never stops a park still inside its own bounds")
 foreach ($code in @(1, 3, 4, 5, 6, 7, 9, 10, 11)) {
     Set-Answer $state "park" $code ("park x: NOT PARKED at step 'idle' - code " + $code + ".")
     $e = Send-HordeWakePark -Waker $w -Id (Sid 9) -Reason $why
     Check ($e.state -ceq "known" -and $e.value.outcome -ceq "ran" -and $e.value.exit -eq $code -and "$($e.value.line)".Contains("code " + $code)) ("exit " + $code + " is handed on as it is, with the verb's words")
 }
+Set-Answer $state "park" 0 ("a warning the verb printed first`npark x: PARKED - exited, record marked parked.")
+$e = Send-HordeWakePark -Waker $w -Id (Sid 9) -Reason $why
+Check ($e.state -ceq "known" -and "$($e.value.line)".StartsWith("park x: PARKED")) ("the line kept is the result line, the one that starts with 'park ', not the first line printed (" + $e.value.line + ")")
 $before = @(Get-Asked $state).Count
 $e = Send-HordeWakePark -Waker $w -Id (Sid 9) -Reason ""
 Check ($e.state -ceq "unknown" -and @(Get-Asked $state).Count -eq $before) "a park with no reason is refused by the port, and the fleet is not asked"

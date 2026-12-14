@@ -128,11 +128,12 @@ $script:HordeWezfleetWakerDetailChars = 120
 # that), and form C.
 # The budget a nudge is given, in one place: the table below and the function that resets it both read it.
 $script:HordeWezfleetWakerNudgeBudget = 60
-$script:HordeWezfleetWakerDeadlines = @{ fleet = 10; paneFlag = 5; nudgeBudget = $script:HordeWezfleetWakerNudgeBudget; exit = 120; parkTimeout = 30; park = 120 }
+$script:HordeWezfleetWakerDeadlines = @{ fleet = 10; paneFlag = 5; nudgeBudget = $script:HordeWezfleetWakerNudgeBudget; exit = 120; parkTimeout = 30; park = 150 }
 # THE PARK'S DEADLINE (T-0246). `park` waits for the session to be idle (at most -TimeoutSeconds), takes the
-# pane's send lock (at most 30 s), types /exit, then waits on the session's own process (at most -TimeoutSeconds
-# again), so its worst case is 2 x parkTimeout + 30 s + a few seconds for the box verb: 30 + 30 + 30 + ~10 = about
-# 100 s, inside the 120 s `park` deadline, so the waker never stops a park that is still inside its own bounds
+# pane's send lock (at most 30 s), types /exit, then waits on the session's own process (at most the WHOLE
+# -TimeoutSeconds again, even after a "maybe": there is no shorter grace), so its worst case is 2 x parkTimeout +
+# 30 s lock + the box verb's own settle (up to 30 s) + a few seconds to start: 30 + 30 + 30 + 30 + ~5 = about 125 s,
+# inside the 150 s `park` deadline, so the waker never stops a park that is still inside its own bounds
 # (a stop is answered killed, and the box may then hold /exit). The wait for idle is short on purpose: Hibernate.ps1
 # asks again every poll, so a busy session costs one 30 s call a poll and nothing more.
 # RULE 3, the wait after each consecutive failure of a read.
@@ -172,7 +173,7 @@ function Set-HordeWezfleetWakerRoot {
 
 function Set-HordeWezfleetWakerDeadlines {
     # For tests: the deadlines of rule 4, in seconds, so a case that waits one out waits a second or two.
-    param([int]$FleetSeconds = 10, [int]$PaneFlagSeconds = 5, [int]$NudgeBudgetSeconds = $script:HordeWezfleetWakerNudgeBudget, [int]$ExitSeconds = 120, [int]$ParkSeconds = 120, [int]$ParkTimeoutSeconds = 30)
+    param([int]$FleetSeconds = 10, [int]$PaneFlagSeconds = 5, [int]$NudgeBudgetSeconds = $script:HordeWezfleetWakerNudgeBudget, [int]$ExitSeconds = 120, [int]$ParkSeconds = 150, [int]$ParkTimeoutSeconds = 30)
     if ($FleetSeconds -lt 1 -or $PaneFlagSeconds -lt 1 -or $NudgeBudgetSeconds -lt 1 -or $ExitSeconds -lt 1 -or $ParkSeconds -lt 1 -or $ParkTimeoutSeconds -lt 1) { throw "a deadline is at least 1 s" }
     $script:HordeWezfleetWakerDeadlines = @{ fleet = $FleetSeconds; paneFlag = $PaneFlagSeconds; nudgeBudget = $NudgeBudgetSeconds; exit = $ExitSeconds; parkTimeout = $ParkTimeoutSeconds; park = $ParkSeconds }
 }
@@ -967,17 +968,18 @@ function Send-HordeWezfleetWakerNudge {
 
 function Start-HordeWezfleetWakerEnding {
     # THE ONE START OF THE VERBS THAT END A SESSION (the exit and the park, T-0246), so the family's list of start
-    # sites (start-sites.txt) holds one line for them and not two. The argv is fixed by the caller, one of the two
-    # functions below, never by anything a session or a person said.
-    param([Parameter(Mandatory = $true)][string[]]$Argv, [Parameter(Mandatory = $true)][int]$DeadlineSeconds)
-    return (Start-HordeWezfleetWakerProcess -Argv $Argv -DeadlineSeconds $DeadlineSeconds)
+    # sites (start-sites.txt) holds one line for them and not two. THE ARGV IS BUILT HERE, from a verb that can be
+    # one of two words and from the session and the reason: a caller passes no argv, and the listed text of the
+    # site holds every literal of both, so changing a word of either changes the line the guard compares.
+    param([Parameter(Mandatory = $true)][ValidateSet("exit", "park")][string]$Verb, [Parameter(Mandatory = $true)][string]$Id, [Parameter(Mandatory = $true)][string]$Reason, [Parameter(Mandatory = $true)][int]$DeadlineSeconds, [int]$TimeoutSeconds = 0)
+    return (Start-HordeWezfleetWakerProcess -Argv $(if ($Verb -ceq "park") { @("park", $Id, "-Hibernate", "-Reason", $Reason, "-TimeoutSeconds", ("" + $TimeoutSeconds)) } else { @("box", "slash", $Id, "/exit", "-Expect", "exit", "-Reason", $Reason) }) -DeadlineSeconds $DeadlineSeconds)
 }
 
 function Send-HordeWezfleetWakerExit {
     # The port's Exit (above). -Reason goes on the fleet's audit record beside the action.
     param([Parameter(Mandatory = $true)][string]$Id, [Parameter(Mandatory = $true)][string]$Reason)
     $at = Get-HordeWezfleetWakerTime
-    $run = Start-HordeWezfleetWakerEnding -Argv @("box", "slash", $Id, "/exit", "-Expect", "exit", "-Reason", $Reason) -DeadlineSeconds $script:HordeWezfleetWakerDeadlines.exit
+    $run = Start-HordeWezfleetWakerEnding -Verb "exit" -Id $Id -Reason $Reason -DeadlineSeconds $script:HordeWezfleetWakerDeadlines.exit
     $cut = $run.PSObject.Properties["stopped"]
     if ($run.timedOut -or ($null -ne $cut -and $cut.Value -eq $true)) { return (New-HordeKnown -Value ([pscustomobject]@{ id = $Id; outcome = "killed"; reason = ("box slash was stopped part-way, so its box may hold the typed command: " + $run.reason); at = $at }) -ObservedAt $at) }
     if (-not $run.ok) { return (New-HordeKnown -Value ([pscustomobject]@{ id = $Id; outcome = "refused"; reason = ("the fleet's command did not run, so nothing was typed: " + $run.reason); at = $at }) -ObservedAt $at) }
@@ -998,11 +1000,14 @@ function Send-HordeWezfleetWakerPark {
     # The exit code is handed on as it is: what each means to a hibernation is fleet/Hibernate.ps1's to say.
     param([Parameter(Mandatory = $true)][string]$Id, [Parameter(Mandatory = $true)][string]$Reason)
     $at = Get-HordeWezfleetWakerTime
-    $run = Start-HordeWezfleetWakerEnding -Argv @("park", $Id, "-Hibernate", "-Reason", $Reason, "-TimeoutSeconds", ("" + $script:HordeWezfleetWakerDeadlines.parkTimeout)) -DeadlineSeconds $script:HordeWezfleetWakerDeadlines.park
+    $run = Start-HordeWezfleetWakerEnding -Verb "park" -Id $Id -Reason $Reason -DeadlineSeconds $script:HordeWezfleetWakerDeadlines.park -TimeoutSeconds $script:HordeWezfleetWakerDeadlines.parkTimeout
     $cut = $run.PSObject.Properties["stopped"]
     if ($run.timedOut -or ($null -ne $cut -and $cut.Value -eq $true)) { return (New-HordeKnown -Value ([pscustomobject]@{ id = $Id; outcome = "killed"; exit = -1; line = ("park was stopped part-way, so its box may hold /exit: " + $run.reason); at = $at }) -ObservedAt $at) }
     if (-not $run.ok) { return (New-HordeKnown -Value ([pscustomobject]@{ id = $Id; outcome = "not-run"; exit = -1; line = ("the fleet's command did not run, so nothing was typed: " + $run.reason); at = $at }) -ObservedAt $at) }
-    $said = ConvertTo-HordeWezfleetWakerLine ("" + $run.stdout + "`n" + $run.stderr) -Max $script:HordeWezfleetWakerDetailChars -Tool
+    # THE RESULT LINE is the one that starts with "park ": the verb may print a warning before it (the fleet's own
+    # "no live pane" and "note" lines), and the first line would then hide the reason.
+    $resultLine = @(("" + $run.stdout + "`n" + $run.stderr) -split "`r?`n" | Where-Object { $_.StartsWith("park ") }) | Select-Object -First 1
+    $said = ConvertTo-HordeWezfleetWakerLine $(if ($null -ne $resultLine) { "" + $resultLine } else { "" + $run.stdout + "`n" + $run.stderr }) -Max $script:HordeWezfleetWakerDetailChars -Tool
     return (New-HordeKnown -Value ([pscustomobject]@{ id = $Id; outcome = "ran"; exit = [int]$run.exit; line = $(if ($said -ne "") { $said } else { "no words" }); at = $at }) -ObservedAt $at)
 }
 

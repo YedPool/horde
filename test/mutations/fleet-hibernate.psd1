@@ -55,12 +55,27 @@
         @{ Name = "blocked-box-typed-again"
            Find = 'if ("" + $m.blocked -ne "") { return (& $ans "refused" $m.blocked) }'
            Replace = '' }
+        @{ Name = "idle-gate-open"
+           Find = 'if ($word -cne $pair[1]) { return'
+           Replace = 'if ($false) { return' }
+        @{ Name = "unreadable-state-is-idle"
+           Find = 'if ($null -eq $State -or "" + $State.state -cne "known") { return [pscustomobject]@{ ok = $false;'
+           Replace = 'if ($null -eq $State -or "" + $State.state -cne "known") { return [pscustomobject]@{ ok = $true;' }
+        @{ Name = "idle-gate-skipped-before-park"
+           Find = 'if (-not $gate.ok) { return (& $ans "not-yet"'
+           Replace = 'if ($false) { return (& $ans "not-yet"' }
+        @{ Name = "empty-parked-file-taken-as-written"
+           Find = 'if ($fi.Length -le 0) { return $null }'
+           Replace = 'if ($false) { return $null }' }
+        @{ Name = "any-exit-1-taken-as-a-gate-refusal"
+           Find = 'if ($code -eq 1 -and $line -cmatch'
+           Replace = 'if ($code -eq 1 -and $true -or $line -cmatch' }
         @{ Name = "never-idle-park-not-retried"
            Find = 'if (@(5, 3, 4, 7, 11) -contains $code) { return (& $ans "not-yet"'
            Replace = 'if (@(5, 3, 4, 7, 11) -contains $code) { return (& $ans "refused"' }
         @{ Name = "gate-refusal-retried"
-           Find = 'if ($code -eq 1) {'
-           Replace = 'if ($false) {' }
+           Find = 'if ($code -eq 1 -and $line -cmatch'
+           Replace = 'if ($false -and $line -cmatch' }
         @{ Name = "process-outlived-park-taken-as-parked"
            Find = 'if ($code -eq 0 -or $code -eq 10) {'
            Replace = 'if ($code -eq 0 -or $code -eq 10 -or $code -eq 6 -or $code -eq 9) {' }

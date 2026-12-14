@@ -139,7 +139,7 @@ Section "hibernate: a process that resumed the id and still runs is not exited"
 function Exit-Step {
     $req = [pscustomobject]@{ sessionId = $ids["E"]; label = "E"; cwd = $cwds["E"]; parkedPath = "x"; askedAt = "2026-10-21T19:00:00Z"; reason = "t"; others = @(); since = $null
         memo = [pscustomobject]@{ fileSeen = $true; exitSent = $true; blocked = "" } }
-    $d = [pscustomobject]@{ Agent = $agent; ParkedAt = { param($p) $null }; State = { param($s) $null }; Exit = { param($s, $r) $null } }
+    $d = [pscustomobject]@{ Agent = $agent; ParkedAt = { param($p) $null }; State = { param($s) $null }; ParkCommand = { param($s, $r) $null } }
     return (Invoke-HordeFleetParkSession -Request $req -Deps $d)
 }
 Reset-World

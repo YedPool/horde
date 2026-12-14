@@ -140,7 +140,7 @@ Check ($starts.Count -eq 1) ("exactly one process start in the family (" + $star
 $setup = @($sites | Where-Object { $_.kind -ceq "type" -and $_.text -clike "*ProcessStartInfo]::new(*" })
 Check ($setup.Count -eq 1 -and $setup[0].text.Contains('[System.Environment]::SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"')) "and the program it starts is named once, as the fixed PowerShell in the system folder"
 Check ((@($sites | Where-Object { $_.kind -ceq "call" }).Count -eq 9)) "CONTROL: the port's calls of a registered waker are seen as sites - nine, the one that asks for its fleet's reserved labels and the two that end a session (exit, park) among them"
-Check ((@($sites | Where-Object { $_.kind -ceq "starter" }).Count -eq 5)) "the start has five callers: one for each of the three forms of the fleet's mail command, one that asks for its reserved labels, and the exit command hibernation sends"
+Check ((@($sites | Where-Object { $_.kind -ceq "starter" }).Count -eq 5)) "the start has five callers: one for each of the three forms of the fleet's mail command, one that asks for its reserved labels, and the one function that starts the exit and the park hibernation sends"
 $tree = Join-Path ([System.IO.Path]::GetTempPath()) ("horde-startsites-" + [guid]::NewGuid().ToString("N").Substring(0, 10))
 try {
     Copy-Item -LiteralPath (Join-Path $root "wakers") -Destination (Join-Path $tree "wakers") -Recurse
@@ -149,6 +149,31 @@ try {
     [System.IO.File]::AppendAllText($planted, "`r`nfunction Start-Second { [System.Diagnostics.Process]::Start(`$x) }`r`n")
     $got = try { @(Test-HordeStartSites -Root $tree -Folder "wakers" -List "wakers\start-sites.txt") } catch { @("threw: " + $_.Exception.Message) }
     Check (Says $got "method start site") "a second process start planted in a waker is refused"
+    # THE VERBS THAT END A SESSION (T-0246): the argv of the exit and of the park is written inside the one function
+    # that starts them, so changing a word of it changes the text of the listed site, and a caller cannot pass another.
+    Copy-Item -LiteralPath (Join-Path $root "wakers\memory\Waker.ps1") -Destination $planted -Force
+    Check (@(Test-HordeStartSites -Root $tree -Folder "wakers" -List "wakers\start-sites.txt").Count -eq 0) "CONTROL: with the planted start taken out again, the copy has no finding"
+    # The waker that starts the fleet's command is found by what it holds, so this suite names no port.
+    $ww = @(Get-ChildItem -LiteralPath (Join-Path $tree "wakers") -Recurse -Filter "Waker.ps1" | Where-Object { [System.IO.File]::ReadAllText($_.FullName).Contains("Process]::Start(") } | ForEach-Object { $_.FullName })[0]
+    $orig = [System.IO.File]::ReadAllText($ww)
+    foreach ($edit in @(@("/exit", "/quit"), @("-Hibernate", "-Anything"), @('"box", "slash"', '"kill", "slash"'))) {
+        Check ($orig.Contains($edit[0])) ("CONTROL: the waker holds the word " + $edit[0])
+        [System.IO.File]::WriteAllText($ww, $orig.Replace($edit[0], $edit[1]))
+        $got = try { @(Test-HordeStartSites -Root $tree -Folder "wakers" -List "wakers\start-sites.txt") } catch { @("threw: " + $_.Exception.Message) }
+        Check ($got.Count -gt 0) ("a word of the exit or park argv changed (" + $edit[0] + " to " + $edit[1] + ") is found by the guard, not passed")
+    }
+    $startName = [regex]::Match($orig, "function (Start-Horde\w+WakerProcess)").Groups[1].Value
+    Check ($startName -ne "") "CONTROL: the waker's start function was found by its shape"
+    [System.IO.File]::WriteAllText($ww, $orig + "`r`nfunction Get-X { " + $startName + " -Argv @('kill', 'x') -DeadlineSeconds 5 }`r`n")
+    $got = try { @(Test-HordeStartSites -Root $tree -Folder "wakers" -List "wakers\start-sites.txt") } catch { @("threw: " + $_.Exception.Message) }
+    Check ($got.Count -gt 0) "a second call of the waker's start, with an argv of its own, is found"
+    [System.IO.File]::WriteAllText($ww, $orig)
+    $verbs = $null
+    $tokens = $null; $errs = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($ww, [ref]$tokens, [ref]$errs)
+    $fd = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -clike "Start-Horde*WakerEnding" }, $true))
+    $vs = @(); if ($fd.Count -eq 1) { $vs = @($fd[0].Body.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -ceq "Verb" } | ForEach-Object { $_.Attributes } | Where-Object { $_.TypeName.Name -ceq "ValidateSet" } | ForEach-Object { $_.PositionalArguments | ForEach-Object { $_.Value } }) }
+    Check ((@($vs) -join ",") -ceq "exit,park") ("the function that ends a session takes a Verb limited to exit and park, so a caller cannot ask for another (" + (@($vs) -join ",") + ")")
     Remove-Item -LiteralPath (Join-Path $tree "wakers\start-sites.txt")
     $got = try { @(Test-HordeStartSites -Root $tree -Folder "wakers" -List "wakers\start-sites.txt") } catch { @("threw: " + $_.Exception.Message) }
     Check (Says $got "is missing") "with no list at all, the family is refused, not passed"

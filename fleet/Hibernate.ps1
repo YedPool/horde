@@ -106,6 +106,16 @@ function Get-HordeFleetParkedPath {
     return (Join-Path $Folder ("PARKED-" + $Label + ".md"))
 }
 
+function Get-HordeFleetParkedFileTime {
+    # The UTC time a PARKED file was last written, or $null when it is not there or is EMPTY: the park verb refuses a
+    # zero-length file ("nothing says where it got to"), so such a file is not "parked" here either.
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+    $fi = Get-Item -LiteralPath $Path
+    if ($fi.Length -le 0) { return $null }
+    return $fi.LastWriteTimeUtc
+}
+
 function Get-HordeFleetHibernateBody {
     # The ask each chosen session gets.
     param([Parameter(Mandatory = $true)][string]$Id, [Parameter(Mandatory = $true)][string]$Path)
@@ -281,6 +291,20 @@ function Get-HordeFleetTierExclusion {
     return $null
 }
 
+function Test-HordeFleetIdleToExit {
+    # May the exit command be sent, by the waker's full state (-State, its answer)? { ok; why }. Only
+    # idle=yes, boxEmpty=yes and midTurn=no are yes; any other word, and any unknown, is not yet.
+    param($State)
+    if ($null -eq $State -or "" + $State.state -cne "known") { return [pscustomobject]@{ ok = $false; why = ("its state could not be read: " + $(if ($null -ne $State) { "" + $State.reason } else { "no answer" })) } }
+    $v = $State.value
+    foreach ($pair in @(@("idle", "yes"), @("boxEmpty", "yes"), @("midTurn", "no"))) {
+        $p = $v.PSObject.Properties[$pair[0]]
+        $word = $(if ($null -ne $p) { "" + $p.Value } else { "unknown" })
+        if ($word -cne $pair[1]) { return [pscustomobject]@{ ok = $false; why = ("it is not yet idle with an empty box: " + $pair[0] + " is " + $word) } }
+    }
+    return [pscustomobject]@{ ok = $true; why = "" }
+}
+
 function Invoke-HordeFleetParkSession {
     # THE ONE PER-SESSION STEP OF A HIBERNATION: PARKED file there -> the founder's typing looked at again ->
     # the park command (idle with an empty box, /exit, its process gone, its bookkeeping) -> the liveness reading.
@@ -297,7 +321,7 @@ function Invoke-HordeFleetParkSession {
     # session under a new id); since (a process begun at or before it cannot be either); memo }. memo is
     # this step's own memory between calls - { fileSeen; exitSent; exitMaybe; markerWritten; blocked } - which
     # the caller only keeps. exitSent now means "the park verb said the process went".
-    # -Deps: ParkedAt ($path), Typed, ParkCommand ($sessionId, $reason), Agent (liveness).
+    # -Deps: ParkedAt ($path), State ($sessionId), Typed, ParkCommand ($sessionId, $reason), Agent (liveness).
     #
     # THE EXIT CODES OF THE PARK VERB (wezfleet park, lib\Park.ps1), each to one answer:
     #   0   parked, marker written            -> liveness reading, then parked (markerWritten)
@@ -305,8 +329,8 @@ function Invoke-HordeFleetParkSession {
     #   5   never idle in time, nothing typed -> not-yet: the next tick tries again
     #   3 4 7 11  nothing typed (box holds text, box unreadable or lock, menu not "exit", target changed)
     #             -> not-yet, like the waker's own exit refusal; the next try re-reads everything
-    #   1   refused at a gate, nothing typed (founder, role, no file, no process) -> refused for good
-    #   6 9 and any other code: /exit may be in the box or may have gone through -> refused, exitMaybe
+    #   1   with the line 'NOT PARKED at step parked-file|founder|role|process': refused at a gate, nothing typed -> final
+    #   6 9, any other exit 1 (an uncaught error, a pressed Enter) and any other code: /exit may be in the box or may have gone through -> refused, exitMaybe
     param([Parameter(Mandatory = $true)]$Request, [Parameter(Mandatory = $true)]$Deps)
     $m = $Request.memo
     $flag = { param($name) $null -ne $m.PSObject.Properties[$name] -and $m.$name -eq $true }
@@ -331,6 +355,11 @@ function Invoke-HordeFleetParkSession {
     }
     # SENT ONCE: after a parked answer only the liveness reading is asked again.
     if ($m.exitSent) { return (& $liveness) }
+    # THE CHEAP READ FIRST: one state read says whether the session is idle with an empty box and not mid-turn, and the
+    # park command is asked only when it does - a busy session costs one read a tick, not a park call that waits for
+    # idle (30 s or more), and the founder's typing is looked at as close to the park as the old path looked at it.
+    $gate = Test-HordeFleetIdleToExit -State (& $Deps.State $Request.sessionId)
+    if (-not $gate.ok) { return (& $ans "not-yet" ("it parked, and " + $gate.why)) }
     # THE FOUNDER'S TYPING, LOOKED AT AGAIN RIGHT BEFORE THE PARK COMMAND (T-0216). Selection looked once, minutes
     # before: a session parks, sits idle with an empty box, and the founder may have started typing into it since.
     # The same check, for anything since the ask was sent. If he typed, the session is left running FOR GOOD in
@@ -371,7 +400,10 @@ function Invoke-HordeFleetParkSession {
         return (& $liveness $(if ($code -eq 0) { "parked" } else { "parked, but " + $line }))
     }
     if (@(5, 3, 4, 7, 11) -contains $code) { return (& $ans "not-yet" ("its park command parked nothing, exit " + $code + ", nothing was typed: " + $line)) }
-    if ($code -eq 1) {
+    # EXIT 1 IS FINAL ONLY WHEN THE VERB SAYS IT STOPPED AT A GATE BEFORE ANY KEY: the fleet's top-level catch also turns an
+    # uncaught error into exit 1, even after /exit went in, and the box verb's own exit 1 follows a pressed Enter. Any
+    # other exit 1 is taken as "may have typed".
+    if ($code -eq 1 -and $line -cmatch "NOT PARKED at step '(parked-file|founder|role|process)'") {
         $m.blocked = "its park command refused it, nothing was typed, so it is left running: " + $line
         return (& $ans "refused" $m.blocked)
     }
@@ -394,6 +426,7 @@ function Invoke-HordeFleetHibernate {
     #   ParkedFolder         the fleet's parked folder, absolute
     #   ParkedAt ($path)     the UTC time the file was last written, or $null when it is not there
     #   Post ($sessionId, $label, $body, $messageId)   answer, as fleet/Wake.ps1's
+    #   State ($sessionId)   the waker's full state answer (wakers/Port.ps1, Get-HordeWakeState -Full): the cheap idle gate
     #   ParkCommand ($sessionId, $reason)   the waker's park answer (wakers/Port.ps1, Send-HordeWakePark)
     #   optional: Park ($request) in place of Invoke-HordeFleetParkSession, the one per-session step; Caller () the session running this, or ""; PollMs, ProcessStart,
     #   Self (fleet/Wake.ps1's lock seams)

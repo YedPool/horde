@@ -204,9 +204,10 @@ $HordeCommand = @{
                 Analysts = $analysts
                 Typed = { param($c, $since) if ($null -eq $agentValue.lastTyped) { return (New-HordeUnknown -Reason "the harness adapter cannot say what was typed") }; & $agentValue.lastTyped ("" + $c.transcriptPath) $since }
                 ParkedFolder = (Join-Path (Get-HordeWezfleetRoot) "_home\thrall\parked")
-                ParkedAt = { param($path) if (Test-Path -LiteralPath $path -PathType Leaf) { (Get-Item -LiteralPath $path).LastWriteTimeUtc } else { $null } }
+                ParkedAt = { param($path) Get-HordeFleetParkedFileTime -Path $path }
                 Post = $post
                 Caller = { $me = Get-HordeSelfSessionId; if ($me.state -ceq "known") { "" + $me.value } else { "" } }
+                State = { param($sid) Get-HordeWakeState -Waker $waker -Id $sid -Full }
                 ParkCommand = { param($sid, $why) Send-HordeWakePark -Waker $waker -Id $sid -Reason $why }
             }
             $done = Invoke-HordeFleetHibernate -Deps $hdeps -Names $orcList -Tier $Tier -DryRun:$DryRun -WaitMinutes $WaitMinutes -KeepVisible:$KeepVisible
