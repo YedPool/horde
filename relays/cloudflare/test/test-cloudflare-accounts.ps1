@@ -232,7 +232,12 @@ try {
     # relay's own now, to that account's phones only.
     $lastSeen = { $v = (Send-To -Url ($O + "/v1/account") -Cookie $A1).text | ConvertFrom-Json; return @($v.machines | Where-Object { $_.keyId -ceq $kid })[0].lastSeenAt }
     $localNow = [System.DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-    Check (($list.now -is [long] -or $list.now -is [int]) -and [System.Math]::Abs([double]$list.now - [double]$localNow) -lt 10000) ("the answer carries the relay's own now, a whole number of ms (" + $list.now + ")")
+    # Read through the property list: an answer without "now" is a failed check, not a crash that only
+    # failed "the suite's folder is gone" by leaving its dev running (T-0619: the retried removal
+    # no longer turns a crash into that accidental failure).
+    $relayNow = $null
+    if ($null -ne $list.PSObject.Properties["now"]) { $relayNow = $list.now }
+    Check (($relayNow -is [long] -or $relayNow -is [int]) -and [System.Math]::Abs([double]$relayNow - [double]$localNow) -lt 10000) ("the answer carries the relay's own now, a whole number of ms (" + $relayNow + ")")
     Check ($null -eq $list.machines[0].lastSeenAt -and @($list.machines[0].PSObject.Properties.Name) -contains "lastSeenAt") "a machine registered but not yet heard from is listed with lastSeenAt null: never seen"
 
     $heardFrom = [System.DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
