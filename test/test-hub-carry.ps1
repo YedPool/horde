@@ -73,6 +73,18 @@ function Start-Dialler {
     [void]$ps.AddCommand((Join-Path $fx "dial-peer.ps1")).AddParameter("Root", $root).AddParameter("HubEndpoint", $HubEndpoint).AddParameter("DeviceId", $device).AddParameter("ViewPath", $viewPath).AddParameter("Preamble", ("horde-attach 1 " + $device)).AddParameter("MaxDials", $MaxDials).AddParameter("IdleTimeoutMs", 20000).AddParameter("JournalRoot", $NodeHome.journal).AddParameter("ActWorldHome", $NodeHome.home).AddParameter("ActDelayMs", $ActDelayMs).AddParameter("IntervalMs", 200).AddParameter("Counter", $Counter).AddParameter("Ready", $ready).AddParameter("FirstDialDelayMs", $DialDelayMs)
     return [pscustomobject]@{ ps = $ps; h = $ps.BeginInvoke(); ready = $ready; began = $began }
 }
+function Wait-Dialler {
+    # Blocks until the node's runspace has loaded the product and is about to dial (dial-peer.ps1 sets
+    # Ready["at"]). The hub's window must not start before: a runspace takes 2 to 7 s to start on this box
+    # (measured 2026-12-14), longer than the 3 s window, and a window that closes on nothing carries nothing.
+    param($Node, [int]$LimitMs = 60000)
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($null -eq $Node.ready["at"]) {
+        if ($Node.h.IsCompleted) { throw ("the node's dialler ended before it was ready to dial: " + (@($Node.ps.Streams.Error) -join " | ")) }
+        if ($sw.ElapsedMilliseconds -ge $LimitMs) { throw ("the node's dialler was not ready to dial within " + $LimitMs + " ms") }
+        Start-Sleep -Milliseconds 20
+    }
+}
 function Stop-Dialler {
     param($Node)
     $out = $null
@@ -91,6 +103,7 @@ function Invoke-Rounds {
     $mr = Join-Path $work ("mirror-" + [guid]::NewGuid().ToString("N").Substring(0, 6))
     try {
         $node = Start-Dialler -HubEndpoint $ep -NodeHome $NodeHome -MaxDials $MaxDials -ActDelayMs $ActDelayMs -Counter $count -DialDelayMs $DialDelayMs
+        Wait-Dialler -Node $node
         $served = @(Invoke-HordeHubServe -Nodes @() -Root $mr -Hub $hub -Contract $contract -Rounds $Rounds -IntervalMs $IntervalMs -DialWindowMinMs $WindowMs -TimeoutMs 20000 -Listener $l.value -Admit $Admit -ActDir $ActDir -ActTimeoutMs $ActTimeoutMs)
         $nd = Stop-Dialler $node
     } finally { Stop-HordeTransportListener -Listener $l.value }
