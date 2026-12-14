@@ -65,6 +65,86 @@ Check ($c -cmatch '^[\x20-\x7E]*$') "and it is plain ASCII"
 Check ($c -like "*quoted*" -and $c -like "*word*") "and stays readable"
 
 Write-Host ""
+Write-Host "--- T-0611: spawn timing, once a night: median and p90 of bare and horde-help start-ups, per shell, with the Windows build ---" -ForegroundColor Cyan
+$stat = Get-HordeSpawnStat -Ms @(20..1)
+Check ($stat.median -eq 11 -and $stat.p90 -eq 18) ("median of 1..20 is 10.5 rounded up to 11 and p90 is the 18th of 20 (" + $stat.median + ", " + $stat.p90 + ")")
+$stat = Get-HordeSpawnStat -Ms @(5, 1, 4, 2, 3)
+Check ($stat.median -eq 3 -and $stat.p90 -eq 5) ("median of five is the middle one, p90 of five is the largest (" + $stat.median + ", " + $stat.p90 + ")")
+$stat = Get-HordeSpawnStat -Ms @(261.4)
+Check ($stat.median -eq 261 -and $stat.p90 -eq 261) "one sample is its own median and p90, rounded to whole milliseconds"
+Check ((Get-HordeWindowsBuild -Reader { [pscustomobject]@{ CurrentBuild = "26300"; UBR = 10251 } }) -ceq "26300.10251") "the build is CurrentBuild.UBR"
+Check ((Get-HordeWindowsBuild -Reader { throw "no registry" }) -ceq "unknown") "a build that cannot be read is unknown, not an error"
+$spCalls = New-Object System.Collections.ArrayList
+$spOk = { param($Exe, $ArgList) [void]$spCalls.Add([pscustomobject]@{ exe = $Exe; args = @($ArgList) }); return [double](100 + $spCalls.Count) }
+$spReal = Join-Path $env:SystemRoot "System32\cmd.exe"
+$spShells = @(@{ name = "powershell"; exe = $spReal }, @{ name = "pwsh"; exe = "C:\no-such-dir-t0611\pwsh.exe" })
+$spBuild = { [pscustomobject]@{ CurrentBuild = "26300"; UBR = 10251 } }
+$sp = Get-HordeNightlySpawnTiming -Shells $spShells -HordeScript "C:\h dir\horde.ps1" -Spawner $spOk -BuildReader $spBuild
+Check ($sp.ok -eq $true -and $spCalls.Count -eq 25) ("one shell present: 20 bare and 5 help spawns, none for the missing shell (" + $spCalls.Count + " spawns)")
+$spBare = @($spCalls | Where-Object { @($_.args) -contains "-Command" })
+$spHelp = @($spCalls | Where-Object { (@($_.args) -join " ") -like "*horde.ps1*help" })
+Check ($spBare.Count -eq 20 -and $spHelp.Count -eq 5) ("20 bare and 5 help (" + $spBare.Count + ", " + $spHelp.Count + ")")
+Check ((@($spBare[0].args) -join " ") -ceq "-NoProfile -Command exit") ("the bare spawn is -NoProfile -Command exit (" + (@($spBare[0].args) -join " ") + ")")
+Check (@($spHelp[0].args) -contains "-NoProfile" -and @($spHelp[0].args) -contains "-File" -and @($spHelp[0].args) -contains "C:\h dir\horde.ps1" -and @($spHelp[0].args)[-1] -ceq "help") "the help spawn is -NoProfile -File <horde.ps1> help"
+Check ($sp.line -like "SPAWN TIMING build 26300.10251:*" -and $sp.line -like "*powershell bare median 111 ms p90 118 ms*" -and $sp.line -like "*powershell help median 123 ms p90 125 ms*") ("the line names the build and each kind's median and p90 (" + $sp.line + ")")
+Check ($sp.line -like "*pwsh MISSING*" -and $sp.line -cmatch '^[\x20-\x7E]+$' -and $sp.line -notmatch '[";<>]') ("a missing shell is said missing, the line is plain text a tell can carry (" + $sp.line + ")")
+$spCalls.Clear()
+$spBoth = Get-HordeNightlySpawnTiming -Shells @(@{ name = "powershell"; exe = $spReal }, @{ name = "pwsh"; exe = $spReal }) -HordeScript "C:\h\horde.ps1" -Spawner $spOk -BuildReader $spBuild
+Check ($spCalls.Count -eq 50 -and $spBoth.line -like "*pwsh bare median*" -and $spBoth.line -notlike "*MISSING*") ("both shells: 50 spawns, both in the line (" + $spCalls.Count + ")")
+$spBad = [pscustomobject]@{ ok = $null; line = "THREW" }
+try { $spBad = Get-HordeNightlySpawnTiming -Shells $spShells -HordeScript "C:\h\horde.ps1" -Spawner { param($Exe, $ArgList) throw "spawn blew up" } -BuildReader $spBuild } catch { $spBad = [pscustomobject]@{ ok = $null; line = "THREW: " + $_.Exception.Message } }
+Check ($spBad.ok -eq $false -and $spBad.line -like "SPAWN TIMING*powershell bare not measured: spawn blew up*powershell help not measured: spawn blew up*") ("a spawner that throws never throws out of the timing, each kind says so (" + $spBad.line + ")")
+$spNb = Get-HordeNightlySpawnTiming -Shells $spShells -HordeScript "C:\h\horde.ps1" -Spawner $spOk -BuildReader { throw "no registry" }
+Check ($spNb.ok -eq $true -and $spNb.line -like "SPAWN TIMING build unknown:*") ("an unreadable build still times the spawns (" + $spNb.line + ")")
+Check ((Get-HordeWindowsBuild -Reader { [pscustomobject]@{ CurrentBuild = "26300" } }) -ceq "26300") "a build with no UBR is the build alone, not unknown"
+Check ((Get-HordeWindowsBuild -Reader { [pscustomobject]@{ CurrentBuild = "26300"; UBR = "x" } }) -ceq "26300") "and so is one whose UBR is not a number"
+Check ((Get-HordeWindowsBuild -Reader { [pscustomobject]@{ UBR = 10251 } }) -ceq "unknown") "a UBR with no build is unknown"
+# ONE BAD SPAWN KEEPS THE REST: a failure is caught per shell and kind, the samples already taken are kept, and the line names what failed.
+$spWho = Join-Path $env:SystemRoot "System32\whoami.exe"
+$spTwo = @(@{ name = "powershell"; exe = $spReal }, @{ name = "pwsh"; exe = $spWho })
+$spFailHelp = { param($Exe, $ArgList) if ((Split-Path -Leaf $Exe) -ceq "whoami.exe" -and (@($ArgList) -join " ") -like "*help") { throw "exited 1" }; return [double]50 }
+$spF1 = Get-HordeNightlySpawnTiming -Shells $spTwo -HordeScript "C:\h\horde.ps1" -Spawner $spFailHelp -BuildReader $spBuild
+Check ($spF1.ok -eq $true -and $spF1.line -like "*pwsh help not measured: exited 1*" -and $spF1.line -like "*powershell bare median 50 ms*" -and $spF1.line -like "*powershell help median 50 ms*" -and $spF1.line -like "*pwsh bare median 50 ms*") ("a pwsh help spawn that fails is named, and every other kind still reports (" + $spF1.line + ")")
+$spN = @{ n = 0 }
+$spFail3 = { param($Exe, $ArgList) $spN.n = $spN.n + 1; if ($spN.n -eq 3) { throw "exited 1" }; return [double](10 * $spN.n) }
+$spF2 = Get-HordeNightlySpawnTiming -Shells @(@{ name = "powershell"; exe = $spReal }) -HordeScript "C:\h\horde.ps1" -Spawner $spFail3 -BuildReader $spBuild
+Check ($spF2.line -like "*powershell bare median 15 ms p90 20 ms (2 of 20, stopped: exited 1)*" -and $spF2.line -like "*powershell help median*") ("the samples taken before a failure are kept and counted (" + $spF2.line + ")")
+# THE BUDGET: the whole timing stops once it has used its seconds and says so (M's limit is 30 s a night).
+$spSlow = { param($Exe, $ArgList) Start-Sleep -Milliseconds 300; return [double]300 }
+$spT = [System.Diagnostics.Stopwatch]::StartNew()
+$spP = Get-HordeNightlySpawnTiming -Shells $spTwo -HordeScript "C:\h\horde.ps1" -Spawner $spSlow -BuildReader $spBuild -BudgetSeconds 1
+$spT.Stop()
+Check ($spP.line -like "*partial: budget 1 s reached*" -and $spP.line -like "*powershell bare median 300 ms*" -and $spP.line -like "*(* of 20)*") ("a slow spawner is stopped at the budget, what was measured is reported, and it says partial (" + $spP.line + ")")
+Check ($spT.Elapsed.TotalSeconds -lt 3.5) ("and it really stopped (" + [math]::Round($spT.Elapsed.TotalSeconds, 1) + " s for a 1 s budget)")
+$spCalls.Clear()
+$spFull = Get-HordeNightlySpawnTiming -Shells $spTwo -HordeScript "C:\h\horde.ps1" -Spawner $spOk -BuildReader $spBuild
+Check ($spFull.line -notlike "*partial*" -and $spCalls.Count -eq 50) "a timing inside its budget is not marked partial"
+$spOut = [pscustomobject]@{ ok = $null; line = "THREW" }
+try { $spOut = Get-HordeNightlySpawnTiming -Shells @(@{ name = "x" }) -HordeScript "C:\h\horde.ps1" -Spawner $spOk -BuildReader $spBuild } catch { $spOut = [pscustomobject]@{ ok = $null; line = "THREW: " + $_.Exception.Message } }
+Check ($spOut.ok -eq $false -and $spOut.line -like "SPAWN TIMING not measured*") ("a failure outside any spawn (a shell with no exe) is one line, never a throw (" + $spOut.line + ")")
+# THE REAL SPAWNER, with cmd.exe: a time, an exit code, a timeout, and a path with a space.
+$spCmd = Join-Path $env:SystemRoot "System32\cmd.exe"
+$spR = [double](Invoke-HordeSpawnOnce -Exe $spCmd -ArgList @("/c", "exit", "0"))
+Check ($spR -gt 0 -and $spR -lt 20000) ("the real spawner returns the milliseconds of a clean start-up (" + [math]::Round($spR) + ")")
+$spMsg = ""; try { [void](Invoke-HordeSpawnOnce -Exe $spCmd -ArgList @("/c", "exit", "3")) } catch { $spMsg = $_.Exception.Message }
+Check ($spMsg -like "*exited 3*") ("a start-up that exits non-zero is an error that names the exit (" + $spMsg + ")")
+$spMsg = ""; $spT = [System.Diagnostics.Stopwatch]::StartNew()
+try { [void](Invoke-HordeSpawnOnce -Exe $spCmd -ArgList @("/c", "ping", "-n", "6", "127.0.0.1") -TimeoutSeconds 1) } catch { $spMsg = $_.Exception.Message }
+$spT.Stop()
+Check ($spMsg -like "*ran past 1 s*" -and $spT.Elapsed.TotalSeconds -lt 4) ("a start-up that outlasts its timeout is stopped and reported (" + $spMsg + ", " + [math]::Round($spT.Elapsed.TotalSeconds, 1) + " s)")
+$spDir = Join-Path ([System.IO.Path]::GetTempPath()) ("t0611 dir " + [guid]::NewGuid().ToString("N"))
+[void][System.IO.Directory]::CreateDirectory($spDir)
+try {
+    Copy-Item -LiteralPath $spCmd -Destination (Join-Path $spDir "my cmd.exe")
+    $spR2 = [double](Invoke-HordeSpawnOnce -Exe (Join-Path $spDir "my cmd.exe") -ArgList @("/c", "exit", "0"))
+    Check ($spR2 -gt 0) "an exe path with a space is started"
+} finally { Remove-Item -LiteralPath $spDir -Recurse -Force -ErrorAction SilentlyContinue }
+$rp = New-HordeNightlyReport -Date "2026-12-12" -Repos @() -SpawnLines @($sp.line)
+Check ($rp -like "*SPAWN TIMING build 26300.10251*") "the night's report carries the spawn timing line"
+$rp0 = New-HordeNightlyReport -Date "2026-12-12" -Repos @()
+Check ($rp0 -notlike "*SPAWN TIMING*") "and a report with no timing says nothing of it"
+
+Write-Host ""
 Write-Host "--- the day's merges: git decides, the owed file labels ---" -ForegroundColor Cyan
 $owedLines = @(
     '{"repo":"Y/h","pr":372,"task":"T-0331","by":"C","at":"2026-10-22T10:00:00Z","headSha":"aaaa","mergeSha":"2222222222222222222222222222222222222222","firstParent":"x"}',
@@ -883,6 +963,21 @@ Write-Output ("heavy-slot: running " + $Script + " with 5 GB free, output in " +
         [System.IO.File]::WriteAllText($vStamp, "old")
         $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\nightly\pytest-wrap.ps1") -Tree $vtree -Mode nodes -NodesFile $vNodes -Venv (Join-Path $vdir "v")); $vc4 = $LASTEXITCODE
         Check ($vc4 -eq 71 -and ([System.IO.File]::ReadAllText($vStamp)) -ceq "old" -and ($o -join "`n") -like "*pip install into*failed*") ("T-0564: a changed requirements.txt runs pip in the venv; a failed install is 71 and the stamp stays stale (" + $vc4 + ")")
+        # T-0564 review follow-up: the stamp covers the requirements.txt TEXT, not only the tool list. A tree WITH a requirements.txt whose stamp
+        # matches skips pip; the same tree after requirements.txt changed, or a stamp made for no requirements at all, runs pip (stand-in fails it: 71).
+        $vtree2 = Join-Path $vdir "tree2"; [void][System.IO.Directory]::CreateDirectory($vtree2)
+        $vReq = Join-Path $vtree2 "requirements.txt"
+        function Get-VStamp { param([string]$Text) return ([System.BitConverter]::ToString($vSha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes("requirements:" + $Text + "|tools:pytest flake8"))) -replace '-', '').ToLowerInvariant() }
+        [System.IO.File]::WriteAllText($vReq, "pkg==1`n")
+        [System.IO.File]::WriteAllText($vStamp, (Get-VStamp "pkg==1`n"))
+        $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\nightly\pytest-wrap.ps1") -Tree $vtree2 -Mode nodes -NodesFile $vNodes -Venv (Join-Path $vdir "v")); $vr1 = $LASTEXITCODE
+        Check ($vr1 -eq 1 -and ($o -join "`n") -notlike "*pip install*") ("T-0564 review: a stamp made for this requirements.txt text skips pip (exit " + $vr1 + ")")
+        [System.IO.File]::WriteAllText($vReq, "pkg==2`n")
+        $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\nightly\pytest-wrap.ps1") -Tree $vtree2 -Mode nodes -NodesFile $vNodes -Venv (Join-Path $vdir "v")); $vr2 = $LASTEXITCODE
+        Check ($vr2 -eq 71 -and ($o -join "`n") -like "*pip install into*failed*") ("T-0564 review: a changed requirements.txt text invalidates the stamp and runs pip (exit " + $vr2 + ")")
+        [System.IO.File]::WriteAllText($vStamp, $vWant)
+        $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\nightly\pytest-wrap.ps1") -Tree $vtree2 -Mode nodes -NodesFile $vNodes -Venv (Join-Path $vdir "v")); $vr3 = $LASTEXITCODE
+        Check ($vr3 -eq 71 -and ($o -join "`n") -like "*pip install into*failed*") ("T-0564 review: a stamp made for NO requirements does not vouch for a tree that has some (exit " + $vr3 + ")")
         # no venv yet: it is made by the PATH python (the fake makes nothing), so no python.exe appears: 71, never green
         $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\nightly\pytest-wrap.ps1") -Tree $vtree -Mode nodes -NodesFile $vNodes -Venv (Join-Path $vdir "nov")); $vc5 = $LASTEXITCODE
         $vcalls = @($(if (Test-Path -LiteralPath $argLog) { Get-Content -LiteralPath $argLog } else { @() }))
@@ -1509,6 +1604,26 @@ Write-Output ("heavy-slot: running " + $Script + " with 5 GB free, output in " +
         $s15 = Invoke-StatusNight -Name "Zr" -NoSenderArg
         Check ($s15.report -notlike "*FLEET METER*" -and $s15.report -ne "") ("T-0588: a suite run does not read the home's stale meter (" + (@($s15.report -split "`n" | Where-Object { $_ -like "*FLEET METER*" }) -join " | ") + ")")
     }
+    # T-0611: SPAWN TIMING through the real tool. A stand-in spawner (-SpawnerScript) answers, so no process is started; a suite run with
+    # no stand-in times nothing at all (50 real spawns would slow every fake night).
+    $spStub = Join-Path $bc "spawner-ok.ps1"; $spLog = Join-Path $bc "spawner-calls.txt"
+    [System.IO.File]::WriteAllText($spStub, ('param([string]$Exe, [string[]]$ArgList)' + "`r`n" + 'Add-Content -LiteralPath ' + "'" + $spLog + "'" + ' -Value $Exe' + "`r`n" + 'return 10' + "`r`n"))
+    $spStubBad = Join-Path $bc "spawner-bad.ps1"
+    [System.IO.File]::WriteAllText($spStubBad, ('param([string]$Exe, [string[]]$ArgList)' + "`r`n" + 'throw "spawner stand-in failed"' + "`r`n"))
+    if (Test-Path -LiteralPath $spLog) { Remove-Item -LiteralPath $spLog -Force }
+    $t1 = Invoke-StatusNight -Name "Ta" -More @("-SpawnerScript", $spStub)
+    $t1calls = @($(if (Test-Path -LiteralPath $spLog) { Get-Content -LiteralPath $spLog } else { @() }))
+    Check ($t1.code -eq 0 -and $t1calls.Count -ge 25) ("T-0611: a night given a spawner times the start-ups and ends exit 0 (exit " + $t1.code + ", " + $t1calls.Count + " spawns)")
+    Check ($t1.report -cmatch 'SPAWN TIMING build \d+\.\d+: powershell bare median 10 ms p90 10 ms, powershell help median 10 ms p90 10 ms') ("T-0611: the night's report carries the spawn timing line (" + (@($t1.report -split "`n" | Where-Object { $_ -like "*SPAWN TIMING*" }) -join " | ") + ")")
+    Check ($t1.log -like "*SPAWN TIMING build*") "T-0611: and the night's log"
+    $t1t = Invoke-StatusNight -Name "Tb" -Token $stPlant -More @("-SpawnerScript", $spStub)
+    Check ($t1t.report -like "*SPAWN TIMING build*") "T-0611: and the report rewritten after the commit status posts keeps it"
+    if (Test-Path -LiteralPath $spLog) { Remove-Item -LiteralPath $spLog -Force }
+    $t2 = Invoke-StatusNight -Name "Tc" -More @("-SpawnerScript", $spStub, "-NoSpawnTiming")
+    Check ($t2.code -eq 0 -and -not (Test-Path -LiteralPath $spLog) -and $t2.report -notlike "*SPAWN TIMING*") "T-0611: -NoSpawnTiming times nothing and says nothing"
+    Check ($s5.report -notlike "*SPAWN TIMING*") "T-0611: a suite run with no stand-in spawner times nothing"
+    $t3 = Invoke-StatusNight -Name "Td" -More @("-SpawnerScript", $spStubBad)
+    Check ($t3.code -eq 0 -and $t3.log -like "*SPAWN TIMING*not measured*spawner stand-in failed*" -and $t3.report -like "*REPO Fix/Td*") ("T-0611: a timing that fails never fails the night: one log line, the report still written (exit " + $t3.code + ")")
     $busyName = "Local\horde-nightly-test-" + [guid]::NewGuid().ToString("N")
     $busyLock = New-Object System.Threading.Mutex($true, $busyName)
     try { $s8 = Invoke-StatusNight -Name "Sb" -Token $stPlant -Mutex $busyName } finally { $busyLock.ReleaseMutex(); $busyLock.Dispose() }

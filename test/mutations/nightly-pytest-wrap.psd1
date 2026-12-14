@@ -28,6 +28,9 @@
         @{ Name = "a-venv-that-did-not-come-up-runs-anyway"
            Find = 'if (-not (Test-Path -LiteralPath $vpy)) { Write-Output ("pytest-wrap: the venv at "'
            Replace = 'if ($false) { Write-Output ("pytest-wrap: the venv at "' }
+        @{ Name = "requirements-text-is-not-in-the-stamp"
+           Find = '"requirements:" + $reqText + "|tools:pytest flake8"'
+           Replace = '"requirements:" + "|tools:pytest flake8"' }
         @{ Name = "error-lines-of-the-summary-are-dropped"
            Find = '$l -match ''^(FAILED|ERROR) '''
            Replace = '$l -match ''^FAILED ''' }
