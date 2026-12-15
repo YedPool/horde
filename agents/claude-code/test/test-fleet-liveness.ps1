@@ -272,9 +272,15 @@ Check ((Verdict (Read-Snapshot) $HAND "C:\work\hand").state -ceq "stopped") "CON
 $parts = @(Split-ClaudeCodeFleetCommandLine -Line 'a "b c" d\"e "f\\" g')
 Check ($parts.Count -eq 5 -and $parts[1] -ceq "b c" -and $parts[2] -ceq 'd"e' -and $parts[3] -ceq 'f\' -and $parts[4] -ceq "g") ("the splitter reads quotes and backslashes as Windows does (" + ($parts -join "|") + ")")
 Check (@(Split-ClaudeCodeFleetCommandLine -Line "").Count -eq 0 -and @(Split-ClaudeCodeFleetCommandLine -Line $null).Count -eq 0) "an empty command line has no arguments"
-# the real listing reads this very box without error
+# the real listing reads this very box: the platform answers, never "could not be read". Whether some harness
+# rows come back blind (elevated or another user's sessions) depends on the box, not on this code (T-0465,
+# T-0617), and that case is pinned above through -Table, so here a blind-rows warning is the box's state, not a
+# failed reading. Accepted on purpose: every harness row blind (the account may read none of them), so a row
+# reader that lost every command line would pass here: the real row mapping is not checked by this suite.
 $real = Read-ClaudeCodeFleetResumeArgv
-Check ("" + $real.error -eq "") ("CONTROL: the real process listing reads (" + $real.error + ")")
+$realErr = "" + $real.error
+Check ($realErr -notlike "the process listing could not be read*" -and $real.resumed -is [hashtable]) ("CONTROL: the real process listing reads (" + $realErr + ")")
+Check ($realErr -eq "" -or $realErr -like "the process listing is partly unreadable: no command line for harness process *") ("CONTROL: the real listing warns of nothing but blind harness rows (" + $realErr + ")")
 
 Section "the real process lookup"
 $mine = Get-ClaudeCodeFleetProcessStart -ProcessId $PID
