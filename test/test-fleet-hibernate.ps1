@@ -406,7 +406,7 @@ foreach ($case in @(@{ how = "not-run"; outcome = "not-yet" }, @{ how = "killed"
     Reset-World
     $script:w.exitAnswer["L1"] = @($case.how)
     $a = Invoke-HordeFleetParkSession -Request (New-StepRequest) -Deps (New-Deps)
-    Check ("" + $a.outcome -ceq $case.outcome -and [bool]$a.exitMaybe -eq ($case.outcome -ceq "refused")) ("a park command that answered " + $case.how + " is " + $case.outcome + (& { if ($case.outcome -ceq "refused") { ", and may have typed, so it is looked at once more" } else { ", and typed nothing, so it is asked again" } }) + " (" + $a.reason + ")")
+    Check ("" + $a.outcome -ceq $case.outcome -and [bool]$a.exitMaybe -eq ($case.outcome -ceq "refused") -and ($case.how -cne "killed" -or ("" + $a.reason) -clike "*its park command was stopped part-way*")) ("a park command that answered " + $case.how + " is " + $case.outcome + (& { if ($case.outcome -ceq "refused") { ", and may have typed, so it is looked at once more" } else { ", and typed nothing, so it is asked again" } }) + (& { if ($case.how -ceq "killed") { ", said as stopped part-way" } else { "" } }) + " (" + $a.reason + ")")
 }
 Reset-World
 $script:w.exitAnswer["L1"] = @(5, 5, "submitted")
