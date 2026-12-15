@@ -19,7 +19,6 @@ $ErrorActionPreference = "Stop"
 if ($HordeRoot -eq "") { $HordeRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot) }
 
 $taskName = "HordeNightlyRetry"
-$taskPath = $TaskPath
 $script = Join-Path $HordeRoot "tools\nightly\NightlyRetry.ps1"
 $ps51 = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
 $argument = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $script + '"'
