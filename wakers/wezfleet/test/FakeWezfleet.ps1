@@ -54,6 +54,11 @@
 #                                                      { id; text }, unless mode.json's box scripts the
 #                                                      answer (exit, stdout, hangSeconds). Anything
 #                                                      but slash is exit 1
+#   park <id> -Hibernate -Reason <why> -TimeoutSeconds <n>
+#                                                      the fleet's park verb (hibernation). Prints its one
+#                                                      result line and exits 0, unless mode.json's park
+#                                                      scripts the answer (exit, stdout, hangSeconds). Anything
+#                                                      without -Hibernate is exit 1
 param()
 $ErrorActionPreference = "Stop"
 $fakeClock = [System.Diagnostics.Stopwatch]::StartNew()
@@ -83,6 +88,16 @@ function Get-FakeNow { return [datetime]::UtcNow.ToString("o", [System.Globaliza
 function Test-Mode { param($M, [string]$Name) return ($null -ne $M -and $null -ne $M.PSObject.Properties[$Name]) }
 
 $isLabels = ($argvList.Count -ge 1 -and $argvList[0] -ceq "labels")
+if ($argvList.Count -ge 1 -and $argvList[0] -ceq "park") {
+    $parkMode = $null
+    $pm = Join-Path $root "mode.json"
+    if (Test-Path -LiteralPath $pm) { $all = [System.IO.File]::ReadAllText($pm) | ConvertFrom-Json; if ($null -ne $all.PSObject.Properties["park"]) { $parkMode = $all.park } }
+    if ($null -ne $parkMode -and $null -ne $parkMode.PSObject.Properties["hangSeconds"]) { Start-Sleep -Seconds ([int]$parkMode.hangSeconds) }
+    if ($null -ne $parkMode -and $null -ne $parkMode.PSObject.Properties["stdout"]) { [Console]::Out.Write([string]$parkMode.stdout); exit ([int]$parkMode.exit) }
+    if ($argvList.Count -lt 3 -or $argvList -cnotcontains "-Hibernate") { [Console]::Out.WriteLine("fake wezfleet: park is played only with -Hibernate"); exit 1 }
+    [Console]::Out.WriteLine("park " + $argvList[1] + ": PARKED - exited, record marked parked, no-restore marker (hibernated) written.")
+    exit 0
+}
 if ($argvList.Count -ge 1 -and $argvList[0] -ceq "box") {
     $boxMode = $null
     $bm = Join-Path $root "mode.json"

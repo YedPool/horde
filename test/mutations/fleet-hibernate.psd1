@@ -46,12 +46,6 @@
         @{ Name = "unknown-name-dropped"
            Find = 'throw ("no running, unretired Orc is named "'
            Replace = 'continue; throw ("no running, unretired Orc is named "' }
-        @{ Name = "idle-gate-open"
-           Find = 'if ($word -cne $pair[1]) { return'
-           Replace = 'if ($false) { return' }
-        @{ Name = "unreadable-state-is-idle"
-           Find = 'if ($null -eq $State -or "" + $State.state -cne "known") { return [pscustomobject]@{ ok = $false;'
-           Replace = 'if ($null -eq $State -or "" + $State.state -cne "known") { return [pscustomobject]@{ ok = $true;' }
         @{ Name = "old-parked-file-taken"
            Find = 'if ($at.ToUniversalTime() -lt ([datetime]$Request.askedAt).ToUniversalTime()) {'
            Replace = 'if ($false) {' }
@@ -61,9 +55,42 @@
         @{ Name = "blocked-box-typed-again"
            Find = 'if ("" + $m.blocked -ne "") { return (& $ans "refused" $m.blocked) }'
            Replace = '' }
-        @{ Name = "refused-exit-not-retried"
-           Find = '"" + $sent.value.outcome -ceq "refused") { return (& $ans "not-yet"'
-           Replace = '"" + $sent.value.outcome -ceq "refused") { return (& $ans "refused"' }
+        @{ Name = "idle-gate-open"
+           Find = 'if ($word -cne $pair[1]) { return'
+           Replace = 'if ($false) { return' }
+        @{ Name = "unreadable-state-is-idle"
+           Find = 'if ($null -eq $State -or "" + $State.state -cne "known") { return [pscustomobject]@{ ok = $false;'
+           Replace = 'if ($null -eq $State -or "" + $State.state -cne "known") { return [pscustomobject]@{ ok = $true;' }
+        @{ Name = "idle-gate-skipped-before-park"
+           Find = 'if (-not $gate.ok) { return (& $ans "not-yet"'
+           Replace = 'if ($false) { return (& $ans "not-yet"' }
+        @{ Name = "empty-parked-file-taken-as-written"
+           Find = 'if ($fi.Length -le 0) { return $null }'
+           Replace = 'if ($false) { return $null }' }
+        @{ Name = "any-exit-1-taken-as-a-gate-refusal"
+           Find = 'if ($code -eq 1 -and $line -cmatch'
+           Replace = 'if ($code -eq 1 -and $true -or $line -cmatch' }
+        @{ Name = "never-idle-park-not-retried"
+           Find = 'if (@(5, 3, 4, 7, 11) -contains $code) { return (& $ans "not-yet"'
+           Replace = 'if (@(5, 3, 4, 7, 11) -contains $code) { return (& $ans "refused"' }
+        @{ Name = "gate-refusal-retried"
+           Find = 'if ($code -eq 1 -and $line -cmatch'
+           Replace = 'if ($false -and $line -cmatch' }
+        @{ Name = "process-outlived-park-taken-as-parked"
+           Find = 'if ($code -eq 0 -or $code -eq 10) {'
+           Replace = 'if ($code -eq 0 -or $code -eq 10 -or $code -eq 6 -or $code -eq 9) {' }
+        @{ Name = "stopped-park-retried"
+           Find = 'if ("" + $v.outcome -ceq "killed") {'
+           Replace = 'if ($false) {' }
+        @{ Name = "unreadable-park-answer-retried"
+           Find = 'if ($null -eq $sent -or "" + $sent.state -cne "known") { return (& $maybe'
+           Replace = 'if ($false) { return (& $maybe' }
+        @{ Name = "unwritten-park-marker-taken-as-written"
+           Find = '-NotePropertyName "markerWritten" -NotePropertyValue ($code -eq 0) -Force'
+           Replace = '-NotePropertyName "markerWritten" -NotePropertyValue $true -Force' }
+        @{ Name = "park-marker-written-twice"
+           Find = '$mark = $(if (-not $markerDone -and'
+           Replace = '$mark = $(if ($true -and' }
         @{ Name = "park-seam-bypassed"
            Find = '$park = $(if ($null -ne $Deps.PSObject.Properties["Park"]) { $Deps.Park } else {'
            Replace = '$park = $(if ($false) { $Deps.Park } else {' }
@@ -110,8 +137,8 @@
            Find = '@($Request.others) $Request.since (Get-HordeFleetMember $Request "process")'
            Replace = '@($Request.others) $Request.since' }
         @{ Name = "last-look-takes-running-for-gone"
-           Find = 'if ($null -ne $v -and "" + $v.state -ceq "stopped") { & $markExited $s }'
-           Replace = 'if ($null -ne $v) { & $markExited $s }' }
+           Find = 'if ($null -ne $v -and "" + $v.state -ceq "stopped") { & $markExited $s ('
+           Replace = 'if ($null -ne $v) { & $markExited $s (' }
         @{ Name = "sent-exit-not-looked-at-last"
            Find = '-or ($pending.ContainsKey("" + $_.sessionId) -and $pending["" + $_.sessionId].memo.exitSent -eq $true) })'
            Replace = '-or $false })' }

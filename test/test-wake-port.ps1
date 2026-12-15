@@ -595,6 +595,40 @@ $a = Send-HordeWakeExit -Waker $view -Id $sid -Reason "hibernation"
 Check ($a.state -ceq "unknown" -and "$($a.reason)".Contains("cannot end a session") -and $script:calls -eq 0) "and an exit asked of the view is refused, and no block ran"
 $null = Send-HordeWakeExit -Waker $good -Id $sid -Reason "hibernation"
 Check ($script:calls -eq 1) "CONTROL: the same exit through the registered waker does run"
+# THE PARK (T-0246) is held to the same view rule as the exit, and its answer is read as strictly.
+$parkAnswer = $null
+$good.park = { param($id, $why) $script:calls++; & $script:parkAnswer }
+$script:HordeWakerViews.Remove("fixture-good"); $script:HordeWakerViewOrigin.Remove("fixture-good")
+$view = Get-HordeWakerReadOnly -Waker $good
+$script:calls = 0
+Check ((Test-HordeWakerParks $good) -and -not (Test-HordeWakerParks $view) -and $null -eq $view.park) "the registered waker can park a session; its view cannot"
+$a = Send-HordeWakePark -Waker $view -Id $sid -Reason "hibernation"
+Check ($a.state -ceq "unknown" -and "$($a.reason)".Contains("cannot park a session") -and $script:calls -eq 0) "a park asked of the view is refused, and no block ran"
+$ran = { param($o, $x, $l) New-HordeKnown -Value ([pscustomobject]@{ id = $sid; outcome = $o; exit = $x; line = $l; at = [datetime]::UtcNow }) }
+$script:parkAnswer = { & $ran "ran" 5 "never idle" }
+$a = Send-HordeWakePark -Waker $good -Id $sid -Reason "hibernation"
+Check ($a.state -ceq "known" -and $a.value.outcome -ceq "ran" -and $a.value.exit -eq 5 -and $a.value.line -ceq "never idle" -and $script:calls -eq 1) "CONTROL: a park through the registered waker runs and is read back whole, its exit code included"
+$script:parkAnswer = { & $ran "killed" -1 "stopped part-way" }
+$a = Send-HordeWakePark -Waker $good -Id $sid -Reason "hibernation"
+Check ($a.state -ceq "known" -and $a.value.outcome -ceq "killed") "killed needs no exit code"
+foreach ($bad in @(
+        @{ what = "an outcome that is not one of the three"; ans = { & $ran "parked" 0 "x" } },
+        @{ what = "ran with no exit code"; ans = { & $ran "ran" "five" "x" } },
+        @{ what = "not-run without saying why"; ans = { & $ran "not-run" -1 "" } },
+        @{ what = "a line holding a line break"; ans = { & $ran "ran" 0 "a`nb" } },
+        @{ what = "another session's id"; ans = { New-HordeKnown -Value ([pscustomobject]@{ id = "0b000000-0000-4000-8000-000000000001"; outcome = "ran"; exit = 0; line = "x"; at = [datetime]::UtcNow }) } },
+        @{ what = "a time with no zone"; ans = { New-HordeKnown -Value ([pscustomobject]@{ id = $sid; outcome = "ran"; exit = 0; line = "x"; at = [datetime]::new(2026, 12, 1, 1, 1, 1, [System.DateTimeKind]::Unspecified) }) } },
+        @{ what = "an unknown"; ans = { New-HordeUnknown -Reason "the fleet did not answer" } })) {
+    $script:parkAnswer = $bad.ans
+    $a = Send-HordeWakePark -Waker $good -Id $sid -Reason "hibernation"
+    Check ($a.state -ceq "unknown") ("a park answered with " + $bad.what + " is unknown, which a caller reads as 'may have typed'")
+}
+$a = Send-HordeWakePark -Waker $good -Id "not-an-id" -Reason "hibernation"
+Check ($a.state -ceq "unknown") "a park of something that is no session id is refused"
+$a = Send-HordeWakePark -Waker $good -Id $sid -Reason ""
+Check ($a.state -ceq "unknown") "a park with no reason is refused"
+$good.park = $null
+$script:HordeWakerViews.Remove("fixture-good"); $script:HordeWakerViewOrigin.Remove("fixture-good")
 
 # A view of an entry that has since been replaced is stale.
 $stale = Get-HordeWakerReadOnly -Waker $good

@@ -104,13 +104,15 @@ function Reset-World {
         questions = @(); qState = "known"; analysts = @($script:sids["AN"]); aState = "known"
         parkAfter = @{}        # label -> minutes after its ask it writes its PARKED file ("old" = a file from before)
         boxes = @{}            # label -> @{ idle; boxEmpty; midTurn } or "unknown"
-        exitAnswer = @{}       # label -> outcome words in turn (submitted by default)
+        exitAnswer = @{}       # label -> what the park command answers, in turn: submitted (exit 0, the default), refused (exit 4), left-behind (exit 6), killed, unknown, or an exit code
+        calls = New-Object System.Collections.ArrayList   # every park command asked, typed or not: label, why, timeout
+        parkMarkers = New-Object System.Collections.ArrayList   # the labels whose no-restore marker the park command itself wrote
         stopAfter = @{}        # label -> polls after its exit before its process is gone (0 default)
         exitAt = @{}; askedAt = @{}; polls = 0; postFail = @{}; caller = ""
         lane = $null
         tiers = $null          # label -> 1, 2 or $null (a table of its own); $null = every Orc is tier 2
         tierState = "known"; typedInGap = @{}; gapSel = @{}; postCostSeconds = 0; typedAfterAsk = @{}; recheckUnreadable = @{}; recheck = @{}   # label -> the founder types after the ask; label -> times re-checked
-        exitCostMinutes = 0    # what one exit command costs the clock
+        exitCostMinutes = 0    # what one park command costs the clock
         dieOffset = @{}        # label -> seconds after its exit command that its process is gone
     }
     Get-ChildItem -LiteralPath $script:parked -File -ErrorAction SilentlyContinue | Remove-Item -Force
@@ -173,15 +175,21 @@ function New-Deps {
             if ($b -is [string]) { return (New-HordeUnknown -Reason "the pane could not be read") }
             if ($null -eq $b) { $b = @{ idle = "yes"; boxEmpty = "yes"; midTurn = "no" } }
             New-HordeKnown -Value ([pscustomobject]@{ id = $sid; idle = $b.idle; boxEmpty = $b.boxEmpty; midTurn = $b.midTurn }) }
-        Exit = { param($sid, $why)
-            $l = $script:labelOf[$sid]; [void]$script:w.exits.Add([pscustomobject]@{ label = $l; why = $why })
+        ParkCommand = { param($sid, $why)
+            $l = $script:labelOf[$sid]; [void]$script:w.calls.Add([pscustomobject]@{ label = $l; why = $why })
+            [void]$script:w.exits.Add([pscustomobject]@{ label = $l; why = $why })
             $o = "submitted"
             if ($script:w.exitAnswer.ContainsKey($l) -and @($script:w.exitAnswer[$l]).Count -gt 0) { $list = @($script:w.exitAnswer[$l]); $o = $list[0]; $script:w.exitAnswer[$l] = @($list | Select-Object -Skip 1) }
             if ($script:w.exitCostMinutes -gt 0) { $script:clock.at = $script:clock.at.AddMinutes($script:w.exitCostMinutes) }
-            if ($o -cne "refused" -and $script:w.dieOffset.ContainsKey($l)) { $script:world.dieAt[$sid] = $script:clock.at.AddSeconds([double]$script:w.dieOffset[$l]) }
+            $code = @{ submitted = 0; refused = 4; "left-behind" = 6; gate = 1 }[$o]
+            if ($o -is [int]) { $code = $o }
+            if ($o -cne "refused" -and $o -cne "not-run" -and $script:w.dieOffset.ContainsKey($l)) { $script:world.dieAt[$sid] = $script:clock.at.AddSeconds([double]$script:w.dieOffset[$l]) }
             if ($o -ceq "unknown") { return (New-HordeUnknown -Reason "the waker's answer could not be read") }
-            if ($o -ceq "submitted") { $after = $(if ($script:w.stopAfter.ContainsKey($l)) { [int]$script:w.stopAfter[$l] } else { 0 }); $script:w.exitAt[$l] = $script:w.polls + $after; if ($after -eq 0) { $script:world.stopped[$sid] = $true } }
-            New-HordeKnown -Value ([pscustomobject]@{ id = $sid; outcome = $o; reason = ("stand-in " + $o); at = $script:clock.at }) }
+            if ($o -ceq "not-run") { return (New-HordeKnown -Value ([pscustomobject]@{ id = $sid; outcome = "not-run"; exit = -1; line = "the fleet's command did not run, so nothing was typed: stand-in"; at = $script:clock.at })) }
+            if ($o -ceq "killed") { return (New-HordeKnown -Value ([pscustomobject]@{ id = $sid; outcome = "killed"; exit = -1; line = "park was stopped part-way: stand-in"; at = $script:clock.at })) }
+            if (@(0, 10) -contains $code) { $after = $(if ($script:w.stopAfter.ContainsKey($l)) { [int]$script:w.stopAfter[$l] } else { 0 }); $script:w.exitAt[$l] = $script:w.polls + $after; if ($after -eq 0) { $script:world.stopped[$sid] = $true } }
+            if ($code -eq 0) { [void]$script:w.parkMarkers.Add($l) }
+            New-HordeKnown -Value ([pscustomobject]@{ id = $sid; outcome = "ran"; exit = [int]$code; line = $(if ($o -ceq "gate") { "park " + $l + ": NOT PARKED at step 'role' - stand-in refusal" } else { "park " + $l + ": stand-in exit " + $code }); at = $script:clock.at }) }
         Caller = { $script:w.caller }
         PollMs = 30000
         ProcessStart = { param($p) if ($p -eq 4242) { "100" } elseif ($p -eq 5151) { "200" } else { "" } }
@@ -280,7 +288,7 @@ foreach ($case in @(@{ idle = "unknown"; boxEmpty = "yes"; midTurn = "no" }, @{ 
     $script:w.boxes["L1"] = $case
     $r = Hib -Names @("L") -WaitMinutes 2
     $said = $(if ($case -is [string]) { "the state unreadable" } else { "idle " + $case.idle + ", box empty " + $case.boxEmpty + ", mid-turn " + $case.midTurn })
-    Check (@($script:w.exits | Where-Object { $_.label -ceq "L1" }).Count -eq 0 -and (Outcome $r "L1") -ceq "still-awake") ("no exit command with " + $said + ": still-awake (" + (Reason $r "L1") + ")")
+    Check (@($script:w.calls | Where-Object { $_.label -ceq "L1" }).Count -eq 0 -and (Outcome $r "L1") -ceq "still-awake") ("no park command with " + $said + ": still-awake (" + (Reason $r "L1") + ")")
     Check (@($script:w.exits | Where-Object { $_.label -ceq "L" }).Count -eq 0) "and its Orc, waiting for it, is not sent one either"
 }
 Reset-World
@@ -362,6 +370,81 @@ $d | Add-Member -NotePropertyName "Park" -NotePropertyValue { param($r) [void]$a
 Next-Minute
 $r = Invoke-HordeFleetHibernate -Deps $d -Names @("L") -HordeHome $script:hh
 Check ((@($asked) -join ",") -ceq "L1,L" -and (Outcome $r "L") -ceq "exited" -and $script:w.exits.Count -eq 0 -and $script:w.states.Count -eq 0) ("a Park step handed in is the only per-session call made, Wargs first (" + (@($asked) -join ",") + ")")
+
+Section "the park command's exit codes, each to one answer of the step (T-0246)"
+function New-StepRequest {
+    $script:w.parkAfter["L1"] = 0; $script:w.askedAt["L1"] = $script:clock.at
+    return [pscustomobject]@{ sessionId = $script:sids["L1"]; label = "L1"; typedFor = [pscustomobject]@{ sessionId = $script:sids["L1"]; transcriptPath = "" }; cwd = $script:work; parkedPath = (Join-Path $script:parked "PARKED-L1.md"); askedAt = $script:clock.at; typedSince = $script:clock.at.AddMinutes(-30); reason = "hibernation x"; others = @(); since = $null
+        memo = [pscustomobject]@{ fileSeen = $false; exitSent = $false; blocked = "" } }
+}
+foreach ($case in @(
+        @{ code = 0; outcome = "parked"; marker = $true; maybe = $false; what = "parked, its marker written" },
+        @{ code = 10; outcome = "parked"; marker = $false; maybe = $false; what = "exited without its bookkeeping: still parked, and the caller writes the marker" },
+        @{ code = 5; outcome = "not-yet"; maybe = $false; what = "never idle: look again next tick" },
+        @{ code = 3; outcome = "not-yet"; maybe = $false; what = "its box holds text: nothing typed, look again" },
+        @{ code = 4; outcome = "not-yet"; maybe = $false; what = "box unreadable or lock: nothing typed, look again" },
+        @{ code = 7; outcome = "not-yet"; maybe = $false; what = "menu did not say exit: nothing typed, look again" },
+        @{ code = 11; outcome = "not-yet"; maybe = $false; what = "target changed before typing: nothing typed, look again" },
+        @{ code = "gate"; outcome = "refused"; maybe = $false; what = "refused at a gate (NOT PARKED at step role), nothing typed: left running for good" },
+        @{ code = 1; outcome = "refused"; maybe = $true; what = "exit 1 with no gate line (an uncaught error, or an Enter that was pressed): /exit may have gone in, so it is looked at once more" },
+        @{ code = 6; outcome = "refused"; maybe = $true; what = "/exit may be in the box: refused, the process looked at once more after the wait" },
+        @{ code = 9; outcome = "refused"; maybe = $true; what = "/exit went in and the process outlived the wait: refused, looked at once more" },
+        @{ code = 2; outcome = "refused"; maybe = $true; what = "a code the verb does not document: whether it typed is not known" })) {
+    Reset-World
+    $script:w.exitAnswer["L1"] = @($case.code)
+    $req = New-StepRequest
+    $a = Invoke-HordeFleetParkSession -Request $req -Deps (New-Deps)
+    Check ("" + $a.outcome -ceq $case.outcome -and [bool]$a.exitMaybe -eq [bool]($case.maybe -or $case.outcome -ceq "parked") -and $script:w.calls.Count -eq 1) ("exit " + $case.code + " is " + $case.outcome + ": " + $case.what + " (" + $a.outcome + ": " + $a.reason + ")")
+    if ($case.outcome -ceq "parked") { Check ([bool]$a.markerWritten -eq $case.marker) ("exit " + $case.code + ": markerWritten is " + $case.marker) }
+    if ($case.outcome -cne "parked") { Check ("" + $a.reason -like ("*exit " + $case.code + "*") -or "" + $a.reason -like "*stand-in exit*" -or "" + $a.reason -like "*stand-in refusal*") ("exit " + $case.code + " keeps the verb's own line as the reason (" + $a.reason + ")") }
+    if ($case.outcome -ceq "refused") {
+        $again = Invoke-HordeFleetParkSession -Request $req -Deps (New-Deps)
+        Check ("" + $again.outcome -ceq "refused" -and $script:w.calls.Count -eq 1) ("exit " + $case.code + " is final: asked again, it answers refused and is never sent the park again")
+    }
+}
+foreach ($case in @(@{ how = "not-run"; outcome = "not-yet" }, @{ how = "killed"; outcome = "refused" }, @{ how = "unknown"; outcome = "refused" })) {
+    Reset-World
+    $script:w.exitAnswer["L1"] = @($case.how)
+    $a = Invoke-HordeFleetParkSession -Request (New-StepRequest) -Deps (New-Deps)
+    Check ("" + $a.outcome -ceq $case.outcome -and [bool]$a.exitMaybe -eq ($case.outcome -ceq "refused") -and ($case.how -cne "killed" -or ("" + $a.reason) -clike "*its park command was stopped part-way*")) ("a park command that answered " + $case.how + " is " + $case.outcome + (& { if ($case.outcome -ceq "refused") { ", and may have typed, so it is looked at once more" } else { ", and typed nothing, so it is asked again" } }) + (& { if ($case.how -ceq "killed") { ", said as stopped part-way" } else { "" } }) + " (" + $a.reason + ")")
+}
+Reset-World
+$script:w.exitAnswer["L1"] = @(5, 5, "submitted")
+$script:w.parkAfter["L1"] = 0; $script:w.parkAfter["L"] = 0
+$r = Hib -Names @("L") -WaitMinutes 5
+Check ((Outcome $r "L1") -ceq "exited" -and @($script:w.calls | Where-Object { $_.label -ceq "L1" }).Count -eq 3) ("a park that was never idle (exit 5) is asked again on the next tick, and exits once it is idle (" + (Outcome $r "L1") + ")")
+Check ((@($script:w.calls | ForEach-Object { $_.why }) | Select-Object -Unique | Where-Object { $_ -cne ("hibernation " + $r.id) }).Count -eq 0) "every park command carries the hibernation's reason"
+
+Section "the founder's typing is looked at right before the park command, and a hit stops it (T-0216, T-0246)"
+Reset-World
+$order = New-Object System.Collections.ArrayList
+$d = New-Deps
+$typedInner = $d.Typed; $parkInner = $d.ParkCommand
+$stateInner = $d.State
+$d.State = { param($sid) [void]$order.Add("state"); & $stateInner $sid }.GetNewClosure()
+$d.Typed = { param($c, $since) [void]$order.Add("typed"); & $typedInner $c $since }.GetNewClosure()
+$d.ParkCommand = { param($sid, $why) [void]$order.Add("park"); & $parkInner $sid $why }.GetNewClosure()
+$a = Invoke-HordeFleetParkSession -Request (New-StepRequest) -Deps $d
+Check ((@($order) -join ",") -ceq "state,typed,park" -and "" + $a.outcome -ceq "parked") ("the cheap idle read comes first, then the founder-typing look, then the park command, once (" + (@($order) -join ",") + ")")
+Reset-World
+$script:w.parkAfter["L1"] = 0; $script:w.parkAfter["L"] = 0
+$script:w.typedAfterAsk["L1"] = $true
+$r = Hib -Names @("L") -WaitMinutes 2
+Check ($script:w.calls.Count -eq 0 -and (Outcome $r "L1") -ceq "still-awake" -and (Reason $r "L1") -like "*founder typed*") ("he typed after the ask: the park command is never asked for L1 or its Orc (" + $script:w.calls.Count + " calls)")
+Reset-World
+$script:w.parkAfter["L1"] = 0; $script:w.parkAfter["L"] = 0
+$script:w.recheckUnreadable["L1"] = $true
+$r = Hib -Names @("L") -WaitMinutes 2
+Check ($script:w.calls.Count -eq 0 -and (Outcome $r "L1") -ceq "still-awake") "a typing look that cannot be read: no park command either"
+
+Section "a zero-length PARKED file is no PARKED file (park's own gate)"
+$pf = Join-Path $script:parked "PARKED-ZZ.md"
+Check ($null -eq (Get-HordeFleetParkedFileTime -Path $pf)) "no file: no time"
+[System.IO.File]::WriteAllText($pf, "")
+Check ($null -eq (Get-HordeFleetParkedFileTime -Path $pf)) "an empty file: no time, so the session is not yet parked and park is never asked to refuse it"
+[System.IO.File]::WriteAllText($pf, "where I got to")
+Check ((Get-HordeFleetParkedFileTime -Path $pf) -is [datetime]) "CONTROL: a file with words in it has its write time"
+Remove-Item -LiteralPath $pf -Force
 
 Section "one hibernation at a time"
 Reset-World
@@ -515,12 +598,31 @@ $script:hh = Join-Path $script:work "home-marks2"
 foreach ($l in @("K", "K1", "K2", "L", "L1")) { $script:w.parkAfter[$l] = 0 }
 $script:w.stopAfter["L1"] = 1000
 $script:markFail[$script:sids["K1"]] = $true
+# EXIT 10: the session exited but the park verb could not write its marker, so horde writes its own (the host's Mark).
+foreach ($l in @("K", "K1", "K2")) { $script:w.exitAnswer[$l] = @(10) }
 $r = Hib -Names @("K", "L") -WaitMinutes 2
 Check ($script:marks.Count -eq 3 -and @($script:marks | Where-Object { $_.sid -ceq $script:sids["K"] }).Count -eq 1 -and @($script:marks | Where-Object { $_.sid -ceq $script:sids["K2"] }).Count -eq 1) ("a marker is asked for each session that exited: K, K1 and K2 (" + (@($script:marks | ForEach-Object { $script:labelOf[$_.sid] }) -join ",") + ")")
 Check (@($script:marks | Where-Object { $_.why -cne "hibernated" }).Count -eq 0) "each with the reason hibernated"
 Check (@($script:marks | Where-Object { $script:labelOf[$_.sid] -ceq "L" -or $script:labelOf[$_.sid] -ceq "L1" }).Count -eq 0) "none for a session left running: L1 did not stop, so neither it nor its Orc is marked"
 Check ((Outcome $r "K1") -ceq "exited" -and @($r.lines | Where-Object { $_ -like "*K1*no-restore marker*could not be written*read-only*" }).Count -eq 1) "a marker that could not be written is said, and does not undo the exit"
 $script:marks.Clear(); $script:markFail = @{}
+
+Section "the no-restore marker is written once, by the park command (T-0246)"
+Reset-World
+$script:marks.Clear()
+$script:hh = Join-Path $script:work "home-park-marker"
+[void](New-Item -ItemType Directory -Path $script:hh -Force)
+foreach ($l in @("L", "L1")) { $script:w.parkAfter[$l] = 0 }
+$r = Hib -Names @("L") -WaitMinutes 2
+Check ((Outcome $r "L1") -ceq "exited" -and (Outcome $r "L") -ceq "exited") "CONTROL: both parked and exited"
+Check (@($script:w.parkMarkers).Count -eq 2 -and $script:marks.Count -eq 0) ("the park command wrote both markers and the host's Mark was not called, so nothing wrote one twice (park " + @($script:w.parkMarkers).Count + ", host " + $script:marks.Count + ")")
+Reset-World
+$script:marks.Clear()
+foreach ($l in @("L", "L1")) { $script:w.parkAfter[$l] = 0 }
+$script:w.exitAnswer["L1"] = @(10)
+$r = Hib -Names @("L") -WaitMinutes 2
+Check ((Outcome $r "L1") -ceq "exited" -and @($script:marks | Where-Object { $_.sid -ceq $script:sids["L1"] }).Count -eq 1 -and @($script:w.parkMarkers | Where-Object { $_ -ceq "L1" }).Count -eq 0) "exit 10, the park command wrote none: the host's Mark writes the one marker, so the session is still barred from a restore"
+Check (@($r.lines | Where-Object { $_ -like "*L1: parked, but*" -or $_ -like "*L1*stand-in exit 10*" }).Count -ge 1) "and the verb's own line about it is said"
 
 Section "a session that exits just after the deadline is not recorded as awake (T-0216)"
 # L1 is sent its exit at T0 and its process is gone 70 s later; the wait is one minute; each liveness ask costs
@@ -534,7 +636,7 @@ foreach ($l in @("L", "L1")) { $script:w.parkAfter[$l] = 0 }
 $script:w.stopAfter["L1"] = 1000; $script:w.dieOffset["L1"] = 70; $script:world.askCostSeconds = 45
 $r = Hib -Names @("L") -WaitMinutes 1
 Check ((Outcome $r "L1") -ceq "exited") ("a Warg whose process went just past the deadline is exited, not still-awake (" + (Outcome $r "L1") + " " + (Reason $r "L1") + ")")
-Check (@($script:marks | Where-Object { $_.sid -ceq $script:sids["L1"] }).Count -eq 1) "and it gets its no-restore marker"
+Check (@($script:marks | Where-Object { $_.sid -ceq $script:sids["L1"] }).Count -eq 0 -and @($script:w.parkMarkers | Where-Object { $_ -ceq "L1" }).Count -eq 1) "and its no-restore marker is the one the park command wrote: the host is not asked for a second (T-0246)"
 Check (@($script:w.exits | Where-Object { $_.label -ceq "L1" }).Count -eq 1) "and was sent its exit command once"
 $asks = @($script:world.processAsks[$script:sids["L1"]])
 Check ($asks.Count -ge 2 -and @($asks | Where-Object { $null -eq $_ -or "" + $_.pid -cne "1001" }).Count -eq 0) ("every liveness ask - the passes' and the last look - carries the process the record names, as the watcher's does (" + $asks.Count + " asks)")

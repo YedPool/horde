@@ -159,7 +159,7 @@ $HordeCommand = @{
                 $picked = Resolve-HordeProductionWaker -AllowUnverified
                 if ($picked.state -cne "known") { throw ("no waker can read whether a session is idle, so nothing was hibernated: " + $picked.reason) }
                 $waker = $picked.value
-                if (-not (Test-HordeWakerExits $waker)) { throw ("waker '" + $waker.name + "' cannot send a session its exit command, so nothing was hibernated") }
+                if (-not (Test-HordeWakerParks $waker)) { throw ("waker '" + $waker.name + "' cannot park a session, so nothing was hibernated") }
             }
             $questions = {
                 $a = Invoke-HordeDecision -Operation "list" -Request @{ state = "open" }
@@ -204,11 +204,11 @@ $HordeCommand = @{
                 Analysts = $analysts
                 Typed = { param($c, $since) if ($null -eq $agentValue.lastTyped) { return (New-HordeUnknown -Reason "the harness adapter cannot say what was typed") }; & $agentValue.lastTyped ("" + $c.transcriptPath) $since }
                 ParkedFolder = (Join-Path (Get-HordeWezfleetRoot) "_home\thrall\parked")
-                ParkedAt = { param($path) if (Test-Path -LiteralPath $path -PathType Leaf) { (Get-Item -LiteralPath $path).LastWriteTimeUtc } else { $null } }
+                ParkedAt = { param($path) Get-HordeFleetParkedFileTime -Path $path }
                 Post = $post
                 Caller = { $me = Get-HordeSelfSessionId; if ($me.state -ceq "known") { "" + $me.value } else { "" } }
                 State = { param($sid) Get-HordeWakeState -Waker $waker -Id $sid -Full }
-                Exit = { param($sid, $why) Send-HordeWakeExit -Waker $waker -Id $sid -Reason $why }
+                ParkCommand = { param($sid, $why) Send-HordeWakePark -Waker $waker -Id $sid -Reason $why }
             }
             $done = Invoke-HordeFleetHibernate -Deps $hdeps -Names $orcList -Tier $Tier -DryRun:$DryRun -WaitMinutes $WaitMinutes -KeepVisible:$KeepVisible
             foreach ($l in @($done.lines)) { Write-Output $l }
