@@ -31,7 +31,28 @@ function Remove-HordeTestFolder {
     } catch { }
 }
 
+# A run that was killed hard (a mutation-runner timeout, a power loss) never reaches the finally below, and its throwaway
+# folder keeps a real nightly task with a 22:00 trigger. So every run first removes every \HordeTest-*\ folder and its tasks.
+function Clear-HordeTestLeftovers {
+    $svc = New-Object -ComObject "Schedule.Service"
+    $svc.Connect()
+    $top = $svc.GetFolder("\")
+    foreach ($f in @($top.GetFolders(0))) {
+        if ($f.Name -notlike "HordeTest-*") { continue }
+        foreach ($t in @($f.GetTasks(1))) { $f.DeleteTask($t.Name, 0) }
+        $top.DeleteFolder($f.Name, 0)
+    }
+    $svc2 = New-Object -ComObject "Schedule.Service"
+    $svc2.Connect()
+    return @(@($svc2.GetFolder("\").GetFolders(0)) | Where-Object { $_.Name -like "HordeTest-*" }).Count
+}
+
 try {
+    Write-Host ""
+    Write-Host "--- leftovers of a killed run are swept first ---" -ForegroundColor Cyan
+    $leftCount = Clear-HordeTestLeftovers
+    Check ($leftCount -eq 0) ("no \HordeTest-*\ folder is left from an earlier run (" + $leftCount + " left)")
+
     Write-Host ""
     Write-Host "--- the dry run states the priority ---" -ForegroundColor Cyan
     foreach ($s in $specs) {
@@ -47,7 +68,10 @@ try {
     Write-Host ""
     Write-Host "--- the real registration, read back from the scheduler ---" -ForegroundColor Cyan
     foreach ($s in $specs) {
-        $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root $s.script) -HordeRoot $root -TaskPath $folder 2>&1)
+        # 2>&1 on a native call under Stop turns any stderr line into a terminating error in Windows PowerShell 5.1,
+        # which would lose the diagnostic below; Continue keeps the child's output as text.
+        $eap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+        try { $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root $s.script) -HordeRoot $root -TaskPath $folder 2>&1) } finally { $ErrorActionPreference = $eap }
         $txt = ($o | ForEach-Object { "" + $_ }) -join "`n"
         $task = $null
         try { $task = Get-ScheduledTask -TaskPath $folder -TaskName $s.name -ErrorAction Stop } catch { $task = $null }
