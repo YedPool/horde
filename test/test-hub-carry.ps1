@@ -65,10 +65,25 @@ function New-NodeHome {
 }
 function Start-Dialler {
     # The node's dialling loop in a second runspace, acting through the real act path; it dials at once.
-    param([string]$HubEndpoint, $NodeHome, [int]$MaxDials = 1, [int]$ActDelayMs = 0, $Counter)
+    param([string]$HubEndpoint, $NodeHome, [int]$MaxDials = 1, [int]$ActDelayMs = 0, $Counter, [int]$DialDelayMs = 0)
     $ps = [PowerShell]::Create()
-    [void]$ps.AddCommand((Join-Path $fx "dial-peer.ps1")).AddParameter("Root", $root).AddParameter("HubEndpoint", $HubEndpoint).AddParameter("DeviceId", $device).AddParameter("ViewPath", $viewPath).AddParameter("Preamble", ("horde-attach 1 " + $device)).AddParameter("MaxDials", $MaxDials).AddParameter("IdleTimeoutMs", 20000).AddParameter("JournalRoot", $NodeHome.journal).AddParameter("ActWorldHome", $NodeHome.home).AddParameter("ActDelayMs", $ActDelayMs).AddParameter("IntervalMs", 200).AddParameter("Counter", $Counter)
-    return [pscustomobject]@{ ps = $ps; h = $ps.BeginInvoke() }
+    # The runspace sets $ready["at"] (UTC ticks) once it has loaded the product, just before its first dial.
+    $ready = [hashtable]::Synchronized(@{})
+    $began = [datetime]::UtcNow.Ticks
+    [void]$ps.AddCommand((Join-Path $fx "dial-peer.ps1")).AddParameter("Root", $root).AddParameter("HubEndpoint", $HubEndpoint).AddParameter("DeviceId", $device).AddParameter("ViewPath", $viewPath).AddParameter("Preamble", ("horde-attach 1 " + $device)).AddParameter("MaxDials", $MaxDials).AddParameter("IdleTimeoutMs", 20000).AddParameter("JournalRoot", $NodeHome.journal).AddParameter("ActWorldHome", $NodeHome.home).AddParameter("ActDelayMs", $ActDelayMs).AddParameter("IntervalMs", 200).AddParameter("Counter", $Counter).AddParameter("Ready", $ready).AddParameter("FirstDialDelayMs", $DialDelayMs)
+    return [pscustomobject]@{ ps = $ps; h = $ps.BeginInvoke(); ready = $ready; began = $began }
+}
+function Wait-Dialler {
+    # Blocks until the node's runspace has loaded the product and is about to dial (dial-peer.ps1 sets
+    # Ready["at"]). The hub's window must not start before: a runspace takes 2 to 7 s to start on this box
+    # (measured 2026-12-14), longer than the 3 s window, and a window that closes on nothing carries nothing.
+    param($Node, [int]$LimitMs = 60000)
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($null -eq $Node.ready["at"]) {
+        if ($Node.h.IsCompleted) { throw ("the node's dialler ended before it was ready to dial: " + (@($Node.ps.Streams.Error) -join " | ")) }
+        if ($sw.ElapsedMilliseconds -ge $LimitMs) { throw ("the node's dialler was not ready to dial within " + $LimitMs + " ms") }
+        Start-Sleep -Milliseconds 20
+    }
 }
 function Stop-Dialler {
     param($Node)
@@ -80,20 +95,23 @@ function Stop-Dialler {
 }
 function Invoke-Rounds {
     # The hub's serve loop for -Rounds rounds against a node that dials -MaxDials times: { outs; node; acts }.
-    param($NodeHome, [string]$ActDir, [int]$Rounds = 1, [int]$MaxDials = 1, [int]$IntervalMs = 3000, [int]$WindowMs = 3000, [int]$ActDelayMs = 0, [int]$ActTimeoutMs = 30000, $Admit = $admitDevice)
+    param($NodeHome, [string]$ActDir, [int]$Rounds = 1, [int]$MaxDials = 1, [int]$IntervalMs = 3000, [int]$WindowMs = 3000, [int]$ActDelayMs = 0, [int]$ActTimeoutMs = 30000, $Admit = $admitDevice, [int]$DialDelayMs = 0)
     $ep = "hub-carry-" + [guid]::NewGuid().ToString("N").Substring(0, 12)
     $l = Start-HordeTransportListener -Transport $mem -Endpoint $ep
     if ($l.state -cne "known") { throw ("the test hub could not listen: " + $l.reason) }
     $count = [hashtable]::Synchronized(@{ acts = 0 })
     $mr = Join-Path $work ("mirror-" + [guid]::NewGuid().ToString("N").Substring(0, 6))
     try {
-        $node = Start-Dialler -HubEndpoint $ep -NodeHome $NodeHome -MaxDials $MaxDials -ActDelayMs $ActDelayMs -Counter $count
+        $node = Start-Dialler -HubEndpoint $ep -NodeHome $NodeHome -MaxDials $MaxDials -ActDelayMs $ActDelayMs -Counter $count -DialDelayMs $DialDelayMs
+        Wait-Dialler -Node $node
         $served = @(Invoke-HordeHubServe -Nodes @() -Root $mr -Hub $hub -Contract $contract -Rounds $Rounds -IntervalMs $IntervalMs -DialWindowMinMs $WindowMs -TimeoutMs 20000 -Listener $l.value -Admit $Admit -ActDir $ActDir -ActTimeoutMs $ActTimeoutMs)
         $nd = Stop-Dialler $node
     } finally { Stop-HordeTransportListener -Listener $l.value }
     # Every outcome a round reports is one line of text, as hub serve prints them (never an array in one).
     $raw = @($served | ForEach-Object { $_.outcomes })
-    return [pscustomobject]@{ outs = @($raw | ForEach-Object { $_ }); lines = (@($raw | Where-Object { $_ -isnot [string] }).Count -eq 0); node = $nd; acts = [int]$count["acts"]; mirror = $mr }
+    # How long after the node was started its runspace was ready to dial (-1: it never said).
+    $dialStartMs = -1; if ($null -ne $node.ready["at"]) { $dialStartMs = [int](([long]$node.ready["at"] - [long]$node.began) / 10000) }
+    return [pscustomobject]@{ dialStartMs = $dialStartMs; outs = @($raw | ForEach-Object { $_ }); lines = (@($raw | Where-Object { $_ -isnot [string] }).Count -eq 0); node = $nd; acts = [int]$count["acts"]; mirror = $mr }
 }
 function Spawn-Args { param([string]$Label = "E") return [pscustomobject][ordered]@{ label = $Label; role = "orc"; runId = "20261011-120000-carry"; profile = "alpha"; repoId = "github.com/example/app"; prompt = [pscustomobject]@{ text = "read the plan" }; closeOn = "proof"; title = "carried orc"; permission = "edits" } }
 function Queue { param([string]$Dir, [string]$Verb, $Arguments, [string]$To = $device, [string]$Id = "") $r = New-HordeHubActRecord -Verb $Verb -DeviceId $To -Arguments $Arguments -Via "dialled"; if ($Id -ne "") { $r.requestId = $Id }; Write-HordeHubActRecord -Dir $Dir -Record $r; return $r }
@@ -121,6 +139,19 @@ try {
     # The next round has nothing to carry: every request is settled.
     $r2 = Invoke-Rounds -NodeHome $nh -ActDir $acts
     Check ($r2.acts -eq 0 -and @($r2.outs | Where-Object { $_ -clike "*session.spawn request*" }).Count -eq 0) ("a settled request is never carried again (" + $r2.acts + " acts)")
+
+    Write-Host ""
+    Write-Host "--- a node whose runspace is slow to start is still carried in the ONE call (T-0384) ---" -ForegroundColor Cyan
+    # Its first dial comes 4 s after it started, longer than the hub's 3 s window: the helper must not start the
+    # hub's window until the node is ready to dial, or the window closes on nothing (measured 2026-12-14: 2.2 to 7.0 s
+    # from start to dial on this box, 3 of 10 over 3 s, and 0 of 12 carried at a 3 s window against 12 of 12 at 30 s).
+    $nhS = New-NodeHome
+    $actsS = Join-Path $work "acts-slow-start"
+    $qS = @(Labels 3 | ForEach-Object { Queue $actsS "session.spawn" (Spawn-Args $_) })
+    $rS = Invoke-Rounds -NodeHome $nhS -ActDir $actsS -DialDelayMs 4000
+    $doneS = @($qS | ForEach-Object { Rec $actsS $_ } | Where-Object { "$($_.answer.state)" -ceq "done" })
+    Check ($rS.dialStartMs -ge 4000) ("CONTROL: the node's first dial really came after the 3 s window would have closed (ready " + $rS.dialStartMs + " ms after it started)")
+    Check ($doneS.Count -eq 3 -and $rS.acts -eq 3) ("a node slow to start has its three requests carried in that ONE call (" + $doneS.Count + " done, " + $rS.acts + " acts; " + (($rS.outs | Select-Object -Last 2) -join " | ") + ")")
 
     Write-Host ""
     Write-Host "--- a close goes by the process the spawn's answer named ---" -ForegroundColor Cyan
