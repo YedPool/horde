@@ -19,5 +19,8 @@
         @{ Name = "run-limit-fitted-below-the-minimum"
            Find = 'if ($left -ge [math]::Min($MinSeconds, $RunSeconds)) { return $left }'
            Replace = 'if ($left -gt 0) { return $left }' }
+        @{ Name = "night-floors-end-at-the-old-hour"
+           Find = 'startHour = 22; endHour = 8 }'
+           Replace = 'startHour = 22; endHour = 7 }' }
     )
 }

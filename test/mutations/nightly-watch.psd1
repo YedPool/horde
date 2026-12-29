@@ -139,5 +139,8 @@
         @{ Name = "watch-daily-boundary-keeps-the-offset"
            Find = '$daily.StartBoundary = Get-HordeNightlyTaskBoundary -Date $First.Date -Hour $Hour -Minute $Minute'
            Replace = '$daily.StartBoundary = $daily.StartBoundary' }
+        @{ Name = "reboot-evidence-window-ends-at-the-old-hour"
+           Find = '$winEnd = $dayStart.AddDays(1).AddHours(7).AddMinutes(30)'
+           Replace = '$winEnd = $dayStart.AddDays(1).AddHours(6).AddMinutes(30)' }
     )
 }

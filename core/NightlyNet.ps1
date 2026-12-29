@@ -1,10 +1,10 @@
 # core/NightlyNet - the pure and injectable parts of the nightly net (tools/NightlyNet.ps1). T-0331.
 #
 # THE FOUNDER'S RULE (2026-10-22): merges no longer wait for test runs during the day. ONE nightly run per
-# repo covers the whole day's merges and reports to M by 07:00, naming the merge behind each new red. This
+# repo covers the whole day's merges and reports to M by 07:30, naming the merge behind each new red. This
 # file holds what that run DECIDES; the orchestrator holds what it DOES (clones, slot runs, the tell).
 #
-#   - the night window: starts at 22:00 or later, every unit of work must be over by 06:30;
+#   - the night window: starts at 22:00 or later, every unit of work must be over by 07:30 (T-0655: it was 06:30 until 2026-12-29, when 29 units of the night of 12-28 were not tried);
 #   - the day's merges: the first-parent merge commits of main since the last nightly run (git), labelled
 #     with the pull request, task and lane from HORDE_HOME\merge\guards-owed.jsonl when the merge command
 #     recorded them. Git is the truth for WHICH merges; the owed file only says more about them;
@@ -35,19 +35,19 @@ function ConvertTo-HordeNightlyText {
 }
 
 function Test-HordeNightlyWindow {
-    # May a nightly run START now? From StartHour (22) until the deadline hour:minute (06:30), local.
-    param([datetime]$Now, [int]$StartHour = 22, [int]$EndHour = 6, [int]$EndMinute = 30)
+    # May a nightly run START now? From StartHour (22) until the deadline hour:minute (07:30), local.
+    param([datetime]$Now, [int]$StartHour = 22, [int]$EndHour = 7, [int]$EndMinute = 30)
     $m = $Now.Hour * 60 + $Now.Minute
     $end = $EndHour * 60 + $EndMinute
     return ($m -ge $StartHour * 60 -or $m -lt $end)
 }
 
 function Get-HordeNightlyNightLabel {
-    # The label (yyyy-MM-dd) of the night a moment belongs to: the date the night BEGAN, so 00:00 to 06:29 belong to the
+    # The label (yyyy-MM-dd) of the night a moment belongs to: the date the night BEGAN, so 00:00 to 07:29 belong to the
     # day before (T-0397). The net labels its log, reports and state with this and the watcher judges a night by it, so
     # the two cannot disagree: before, a run started at 01:00 was labelled with the next day and the watcher read a
-    # NOT STARTED. A moment from 06:30 to 21:59 is labelled with its own date (a refused start is named by that day).
-    param([datetime]$Time, [int]$EndHour = 6, [int]$EndMinute = 30)
+    # NOT STARTED. A moment from 07:30 to 21:59 is labelled with its own date (a refused start is named by that day).
+    param([datetime]$Time, [int]$EndHour = 7, [int]$EndMinute = 30)
     $d = $Time.Date
     if ($Time -lt $d.AddHours($EndHour).AddMinutes($EndMinute)) { $d = $d.AddDays(-1) }
     return $d.ToString("yyyy-MM-dd", [System.Globalization.CultureInfo]::InvariantCulture)
@@ -62,8 +62,8 @@ function Get-HordeNightlyTaskBoundary {
 }
 
 function Get-HordeNightlyDeadline {
-    # The 06:30 this night ends at: the next one at or after Now (a Now before 06:30 means today's).
-    param([datetime]$Now, [int]$EndHour = 6, [int]$EndMinute = 30)
+    # The 07:30 this night ends at: the next one at or after Now (a Now before 07:30 means today's).
+    param([datetime]$Now, [int]$EndHour = 7, [int]$EndMinute = 30)
     $today = $Now.Date.AddHours($EndHour).AddMinutes($EndMinute)
     if ($Now -lt $today) { return $today }
     return $today.AddDays(1)
@@ -71,9 +71,9 @@ function Get-HordeNightlyDeadline {
 
 function Get-HordeNightlyRunCutoff {
     # The time every RUN must be over by: the night's deadline less -ReportReserveMinutes (15), which are kept for the
-    # report, the tell (with its retries) and the save. Runs used to end exactly at 06:30, so a task stopped at its
-    # 06:30 limit could die before the tell, a silent night (review of PR 380, finding 10).
-    param([datetime]$Now, [int]$ReportReserveMinutes = 15, [int]$EndHour = 6, [int]$EndMinute = 30)
+    # report, the tell (with its retries) and the save. Runs used to end exactly at the deadline, so a task stopped at its
+    # deadline limit could die before the tell, a silent night (review of PR 380, finding 10).
+    param([datetime]$Now, [int]$ReportReserveMinutes = 15, [int]$EndHour = 7, [int]$EndMinute = 30)
     return (Get-HordeNightlyDeadline -Now $Now -EndHour $EndHour -EndMinute $EndMinute).AddMinutes(-[math]::Max(0, $ReportReserveMinutes))
 }
 
@@ -126,12 +126,12 @@ function Get-HordeNightlyNightFloors {
     # file was measured at 0.1 to 0.4 GB peak, so 1 GB free covers one with room, and the whole pytest run
     # of the Python repo gets 2.5 GB. Commit headroom (commit limit less commit charge) 1 GB for every kind.
     # Keys are the -Repos kinds; the guards are a horde run.
-    return @{ freeGB = @{ horde = 1.0; pytest = 2.5 }; commitGB = 1.0; startHour = 22; endHour = 7 }
+    return @{ freeGB = @{ horde = 1.0; pytest = 2.5 }; commitGB = 1.0; startHour = 22; endHour = 8 }
 }
 
 function Get-HordeNightlyMemoryFloor {
     # The floor a gate of this repo kind is given now: { freeGB; commitGB; night }. Inside the night hours
-    # (22:00 to 07:00, Get-HordeNightlyNightFloors) the night floor of the kind; outside them the day floor the
+    # (22:00 to 08:00, Get-HordeNightlyNightFloors: whole hours, so the 07:30 end of the window is covered) the night floor of the kind; outside them the day floor the
     # caller passes (-MinFreeGB, -MinCommitHeadroomGB of tools/NightlyNet.ps1), so nothing changes by day. A
     # kind with no night floor keeps the day floor.
     param([datetime]$Now, [string]$Kind, [double]$DayFreeGB, [double]$DayCommitGB)
@@ -144,10 +144,10 @@ function Get-HordeNightlyMemoryFloor {
 
 function Test-HordeNightlyMayStartSuiteRun {
     # May a run of the full-suite phase start now? Before 2026-10-26 a unit needed Now + its slot wait + its whole
-    # -RunSeconds (1500) before the SUITE cutoff (06:15 less the 90 min bisect reserve), so the last 1620 s of the
+    # -RunSeconds (1500) before the SUITE cutoff (07:15 less the 90 min bisect reserve), so the last 1620 s of the
     # phase started nothing (2026-10-25: the last unit was tried at 04:18), though units take a minute or so. Now
     # it may start while Now + its slot wait is before the suite cutoff, as long as its worst case (wait plus
-    # RunSeconds) still ends by the RUN cutoff: a long unit eats into the bisect reserve, never past 06:15.
+    # RunSeconds) still ends by the RUN cutoff: a long unit eats into the bisect reserve, never past 07:15.
     param([datetime]$Now, [datetime]$SuiteCutoff, [datetime]$RunCutoff, [int]$WaitSeconds, [int]$RunSeconds)
     return ((Get-HordeNightlySuiteRunSeconds -Now $Now -SuiteCutoff $SuiteCutoff -RunCutoff $RunCutoff -WaitSeconds $WaitSeconds -RunSeconds $RunSeconds -MinSeconds $RunSeconds) -gt 0)
 }
@@ -1475,9 +1475,9 @@ function Get-HordeNightlyRetryDecision {
 
 function Get-HordeNightlyWatchNight {
     # The night to judge at -Now: the one that began yesterday at 22:00 LOCAL, by the calendar (a clock-change day is 23
-    # or 25 hours long, so the date is walked, never a count of hours). Before 06:30 that night is still running, so the
+    # or 25 hours long, so the date is walked, never a count of hours). Before 07:30 that night is still running, so the
     # one before it is judged. { date (yyyy-MM-dd); start; end }.
-    param([datetime]$Now, [int]$EndHour = 6, [int]$EndMinute = 30)
+    param([datetime]$Now, [int]$EndHour = 7, [int]$EndMinute = 30)
     # The night that ended before Now is the one before the night Now belongs to (the same label the net writes).
     $night = [datetime]::ParseExact((Get-HordeNightlyNightLabel -Time $Now -EndHour $EndHour -EndMinute $EndMinute), "yyyy-MM-dd", [System.Globalization.CultureInfo]::InvariantCulture).AddDays(-1)
     return [pscustomobject]@{
@@ -1527,10 +1527,10 @@ function New-HordeNightlyWatchTriggers {
     # 20:29 and nobody logged on until 11:12 on 11-11. The task runs only while its user is logged on, so the 07:15 run was
     # skipped and StartWhenAvailable did NOT catch it up at the logon: the scheduler's cache shows no launch at all (last
     # run still 11-10 07:15, last error 0, one missed run). StartWhenAvailable covers a PC that was off or a scheduler that
-    # was down, not a PC that was on with nobody logged on. A run at logon judges the last finished night (before 06:30
+    # was down, not a PC that was on with nobody logged on. A run at logon judges the last finished night (before 07:30
     # that is the night before the running one), and the watch state makes a second run of the same morning a duplicate.
     # The delay leaves the network and the fleet's terminal time to come back after a boot, so the tell can land.
-    param([datetime]$First, [int]$Hour = 7, [int]$Minute = 15, [string]$UserId = "", [ValidateRange(0, 60)][int]$LogonDelayMinutes = 5)
+    param([datetime]$First, [int]$Hour = 8, [int]$Minute = 0, [string]$UserId = "", [ValidateRange(0, 60)][int]$LogonDelayMinutes = 5)
     if ("" + $UserId -eq "") { throw "-UserId is required: the logon trigger is for one user, never every logon" }
     $daily = New-ScheduledTaskTrigger -Daily -At $First.Date.AddHours($Hour).AddMinutes($Minute)
     # Set the string itself: whatever the cmdlet wrote, the stored boundary is exactly the offset-free one.
@@ -1595,7 +1595,7 @@ function Get-HordeNightlyWatchVerdict {
         $runStart = [datetime]::MinValue; $winEnd = [datetime]::MinValue; $dayStart = [datetime]::MinValue
         $okDay = [datetime]::TryParseExact($Date, "yyyy-MM-dd", [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$dayStart)
         if ($okDay -and $null -ne $BootTime) {
-            $winEnd = $dayStart.AddDays(1).AddHours(6).AddMinutes(30)
+            $winEnd = $dayStart.AddDays(1).AddHours(7).AddMinutes(30)
             $runStart = $dayStart.AddHours(22)
             $ts = [regex]::Match($lines[$openAt], '^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)')
             if ($ts.Success) { $t = [datetime]::MinValue; if ([datetime]::TryParseExact($ts.Groups[1].Value, "s", [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$t)) { $runStart = $t } }
@@ -1606,7 +1606,7 @@ function Get-HordeNightlyWatchVerdict {
             }
         }
     }
-    elseif ($closed -or $haveRefused) { $status = "REFUSED"; $detail = "the net was started outside its 22:00 to 06:30 window (the log shows the window CLOSED) and ran nothing" }
+    elseif ($closed -or $haveRefused) { $status = "REFUSED"; $detail = "the net was started outside its 22:00 to 07:30 window (the log shows the window CLOSED) and ran nothing" }
     else {
         $status = "NOT STARTED"
         $detail = "nightly.log has no line for this night with the window open: the task did not fire, or the PC was off"

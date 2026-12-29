@@ -36,5 +36,8 @@
         @{ Name = "settings-refusal-falls-back"
            Find = 'if ($s.state -ceq "refused") { return [pscustomobject]@{ ok = $false;'
            Replace = 'if ($false) { return [pscustomobject]@{ ok = $false;' }
+        @{ Name = "night-ends-at-the-old-default-hour"
+           Find = 'default = 8; min = 0; max = 24'
+           Replace = 'default = 7; min = 0; max = 24' }
     )
 }

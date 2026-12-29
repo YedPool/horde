@@ -5,7 +5,7 @@
 # The task runs tools\nightly\NightlyRetry.ps1 when the current user logs on. That script decides from the evidence on
 # disk whether to run the nightly net once more after a restart killed it, and does nothing (exit 0, tells nobody) on any
 # other logon. It is a SEPARATE task from \Horde\HordeNightlyNet so the net's own refused-start report, which tells M, cannot
-# fire on every daytime logon. Same settings as Register-NightlyTask.ps1: execution time limit 8 h 30 min (the net runs
+# fire on every daytime logon. Same settings as Register-NightlyTask.ps1: execution time limit 9 h 30 min (T-0655: 22:00 start plus 9.5 h is the 07:30 end of the night) (the net runs
 # for hours), a second start while one runs is ignored, start on battery and do not stop on battery, runs as the current
 # user (interactive, limited). There is no start time here, so no boundary and no clock-change trap. -Plan or -WhatIf prints
 # the trigger, action and settings and registers nothing. Windows PowerShell 5.1 and 7. ASCII only.
@@ -30,13 +30,13 @@ Write-Host ("task " + $taskPath + $taskName)
 Write-Host ("trigger: at logon of " + $who)
 Write-Host ("action: " + $ps51 + " " + $argument)
 Write-Host "priority: 4 (normal; the Windows default 7 is below normal and slows every child the run starts)"
-Write-Host ("settings: execution time limit PT8H30M, multiple instances IgnoreNew, start on battery, not stopped on battery (" + (@($batterySettings.Keys | Sort-Object) -join " ") + ")")
+Write-Host ("settings: execution time limit PT9H30M, multiple instances IgnoreNew, start on battery, not stopped on battery (" + (@($batterySettings.Keys | Sort-Object) -join " ") + ")")
 if ($Plan -or $WhatIfPreference) { Write-Host "dry run: nothing registered"; exit 0 }
 if (-not (Test-Path -LiteralPath $script)) { throw ("not found: " + $script) }
 
 $action = New-ScheduledTaskAction -Execute $ps51 -Argument $argument -WorkingDirectory $HordeRoot
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $who
-$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -Priority 4 -ExecutionTimeLimit (New-TimeSpan -Hours 8 -Minutes 30) @batterySettings
+$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -Priority 4 -ExecutionTimeLimit (New-TimeSpan -Hours 9 -Minutes 30) @batterySettings
 $principal = New-ScheduledTaskPrincipal -UserId $who -LogonType Interactive -RunLevel Limited
 if ($PSCmdlet.ShouldProcess($taskPath + $taskName, "register or update")) {
     [void](Register-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force)

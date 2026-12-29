@@ -1,7 +1,7 @@
 # DOES THE NIGHTLY NET DECIDE RIGHT: THE WINDOW, THE DAY'S MERGES, NEWLY RED, THE BISECT, THE REPORT?
 #
 # core/NightlyNet.ps1 and tools/NightlyNet.ps1 (T-0331; the founder's rule of 2026-10-22: one nightly run per
-# repo covers the day's merges and names the merge behind each new red, to M by 07:00). The decisions are pure
+# repo covers the day's merges and names the merge behind each new red, to M by 07:30). The decisions are pure
 # and injected (clock, runner), so this needs no night, no slot and no suite run. The last section drives the
 # real tool with -Plan, which runs nothing, against a throwaway git repository of its own: the merge range it
 # lists is what git says, labelled from a guards-owed.jsonl of its own HORDE_HOME.
@@ -16,18 +16,18 @@ Set-StrictMode -Version Latest
 function Dt { param([string]$S) return [datetime]("2026-10-22 " + $S) }
 
 Write-Host ""
-Write-Host "--- the night window: starts at 22:00 or later, nothing runs after 06:30 ---" -ForegroundColor Cyan
+Write-Host "--- the night window: starts at 22:00 or later, nothing runs after 07:30 ---" -ForegroundColor Cyan
 Check ((Test-HordeNightlyWindow -Now (Dt "21:59")) -eq $false) "21:59 is outside"
 Check ((Test-HordeNightlyWindow -Now (Dt "22:00")) -eq $true) "22:00 is inside"
 Check ((Test-HordeNightlyWindow -Now (Dt "03:00")) -eq $true) "03:00 is inside"
-Check ((Test-HordeNightlyWindow -Now (Dt "06:29")) -eq $true) "06:29 is inside"
-Check ((Test-HordeNightlyWindow -Now (Dt "06:30")) -eq $false) "06:30 is outside"
+Check ((Test-HordeNightlyWindow -Now (Dt "07:29")) -eq $true) "07:29 is inside"
+Check ((Test-HordeNightlyWindow -Now (Dt "07:30")) -eq $false) "07:30 is outside"
 Check ((Test-HordeNightlyWindow -Now (Dt "14:00")) -eq $false) "14:00 is outside"
-Check ((Get-HordeNightlyDeadline -Now (Dt "23:00")) -eq ([datetime]"2026-10-23 06:30") ) "from 23:00 the cutoff is 06:30 tomorrow"
-Check ((Get-HordeNightlyDeadline -Now (Dt "02:00")) -eq ([datetime]"2026-10-22 06:30")) "from 02:00 the cutoff is 06:30 today"
-$cut = [datetime]"2026-10-23 06:30"
-Check ((Test-HordeNightlyMayStartRun -Now ([datetime]"2026-10-23 06:04:59") -Cutoff $cut -RunSeconds 1500) -eq $true) "a 1500 s run may start at 06:04:59 (it ends 06:29:59)"
-Check ((Test-HordeNightlyMayStartRun -Now ([datetime]"2026-10-23 06:05:01") -Cutoff $cut -RunSeconds 1500) -eq $false) "and not at 06:05:01"
+Check ((Get-HordeNightlyDeadline -Now (Dt "23:00")) -eq ([datetime]"2026-10-23 07:30") ) "from 23:00 the cutoff is 07:30 tomorrow"
+Check ((Get-HordeNightlyDeadline -Now (Dt "02:00")) -eq ([datetime]"2026-10-22 07:30")) "from 02:00 the cutoff is 07:30 today"
+$cut = [datetime]"2026-10-23 07:30"
+Check ((Test-HordeNightlyMayStartRun -Now ([datetime]"2026-10-23 07:04:59") -Cutoff $cut -RunSeconds 1500) -eq $true) "a 1500 s run may start at 06:04:59 (it ends 07:29:59)"
+Check ((Test-HordeNightlyMayStartRun -Now ([datetime]"2026-10-23 07:05:01") -Cutoff $cut -RunSeconds 1500) -eq $false) "and not at 06:05:01"
 
 Write-Host ""
 Write-Host "--- T-0397: the schedule is wall-clock time, a boundary with no offset ---" -ForegroundColor Cyan
@@ -44,11 +44,11 @@ Check ((Label "2026-11-04 22:00") -ceq "2026-11-04") "22:00 begins night 11-04"
 Check ((Label "2026-11-04 23:59") -ceq "2026-11-04") "23:59 is night 11-04"
 Check ((Label "2026-11-05 00:00") -ceq "2026-11-04") "00:00 is still night 11-04, not 11-05"
 Check ((Label "2026-11-05 01:00") -ceq "2026-11-04") "01:00 is night 11-04"
-Check ((Label "2026-11-05 06:29") -ceq "2026-11-04") "06:29 is the last minute of night 11-04"
-Check ((Label "2026-11-05 06:30") -ceq "2026-11-05") "06:30 is the next day's label"
-Check ((Label "2026-11-01 00:30") -ceq "2026-10-31" -and (Label "2026-11-01 06:29") -ceq "2026-10-31" -and (Label "2026-11-01 06:30") -ceq "2026-11-01") "fall-back day 2026-11-01 (25 hours): labelled by the calendar"
-Check ((Label "2027-03-14 01:00") -ceq "2027-03-13" -and (Label "2027-03-14 03:30") -ceq "2027-03-13" -and (Label "2027-03-14 06:29") -ceq "2027-03-13" -and (Label "2027-03-14 06:30") -ceq "2027-03-14") "spring-forward day 2027-03-14 (23 hours): labelled by the calendar"
-foreach ($now in @("2026-11-04 07:15", "2026-11-02 07:15", "2027-03-15 07:15", "2026-11-04 05:00")) {
+Check ((Label "2026-11-05 07:29") -ceq "2026-11-04") "07:29 is the last minute of night 11-04"
+Check ((Label "2026-11-05 07:30") -ceq "2026-11-05") "07:30 is the next day's label"
+Check ((Label "2026-11-01 00:30") -ceq "2026-10-31" -and (Label "2026-11-01 07:29") -ceq "2026-10-31" -and (Label "2026-11-01 07:30") -ceq "2026-11-01") "fall-back day 2026-11-01 (25 hours): labelled by the calendar"
+Check ((Label "2027-03-14 01:00") -ceq "2027-03-13" -and (Label "2027-03-14 03:30") -ceq "2027-03-13" -and (Label "2027-03-14 07:29") -ceq "2027-03-13" -and (Label "2027-03-14 07:30") -ceq "2027-03-14") "spring-forward day 2027-03-14 (23 hours): labelled by the calendar"
+foreach ($now in @("2026-11-04 08:00", "2026-11-02 08:00", "2027-03-15 08:00", "2026-11-04 05:00")) {
     $wn = Get-HordeNightlyWatchNight -Now ([datetime]$now)
     $ok = $true
     foreach ($t in @($wn.start, $wn.start.AddHours(1), $wn.start.Date.AddHours(23).AddMinutes(59), $wn.start.Date.AddDays(1), $wn.end.AddMinutes(-1))) { if ((Get-HordeNightlyNightLabel -Time $t) -cne $wn.date) { $ok = $false } }
@@ -447,8 +447,8 @@ Check ((ConvertTo-HordeNightlyBisectAnswer "red") -eq $true -and (ConvertTo-Hord
 $skipAt = { param($sha) $v = $(if ($sha -ceq "m4") { "skip" } elseif ([int]($sha.Substring(1)) -ge 6) { "red" } else { "green" }); return (ConvertTo-HordeNightlyBisectAnswer $v) }
 $r = Find-HordeNightlyCulprit -Merges @(1..8 | ForEach-Object { "m" + $_ }) -IsRed $skipAt
 Check ($r.state -ceq "inconclusive") ("R5: a bisect that meets a skip stops inconclusive instead of naming a merge past it (" + $r.state + " " + $r.sha + ")")
-Check ((Get-HordeNightlyRunCutoff -Now (Dt "23:00")) -eq ([datetime]"2026-10-23 06:15")) "R5: runs end at 06:15, 15 minutes kept for the report and the tell"
-Check ((Get-HordeNightlyRunCutoff -Now (Dt "02:00") -ReportReserveMinutes 0) -eq ([datetime]"2026-10-22 06:30")) "R5: with no reserve, 06:30"
+Check ((Get-HordeNightlyRunCutoff -Now (Dt "23:00")) -eq ([datetime]"2026-10-23 07:15")) "R5: runs end at 07:15, 15 minutes kept for the report and the tell"
+Check ((Get-HordeNightlyRunCutoff -Now (Dt "02:00") -ReportReserveMinutes 0) -eq ([datetime]"2026-10-22 07:30")) "R5: with no reserve, 07:30"
 foreach ($st in @("capped", "inconclusive", "flaky")) {
     $ur = $okRow.PSObject.Copy(); $ur.culprits = @([pscustomobject]@{ unit = "u|ps51"; state = $st; sha = ""; merge = $null; runs = 2; between = @("", "abcdef01") })
     $h = (New-HordeNightlyReport -Date "2026-10-22" -Repos @($ur)) -split "`n" | Select-Object -First 1
@@ -660,14 +660,14 @@ try {
     Check ($text -like "*Merge pull request #101*" -and $text -like "*Merge pull request #103*") "the other two come from git alone"
     Check ($text -like "*units: 2*") "a pytest repo has two units: the whole run and flake8"
     Check (-not (Test-Path -LiteralPath (Join-Path $wr "runs"))) "and -Plan ran nothing: no run folder"
-    Check ($text -like "*memory floor pytest 4.5 GB free, 2 GB commit headroom (night floors 22:00 to 07:00, by day 4.5 GB free and 2 GB commit headroom)*slot wait 900 s, 120 s after a memory give-up*") "-Plan by day states the day floor (default 4.5 GB), the commit floor and both slot waits"
+    Check ($text -like "*memory floor pytest 4.5 GB free, 2 GB commit headroom (night floors 22:00 to 08:00, by day 4.5 GB free and 2 GB commit headroom)*slot wait 900 s, 120 s after a memory give-up*") "-Plan by day states the day floor (default 4.5 GB), the commit floor and both slot waits"
     Check ($text -like "*PLAN apps (named list: chrome, Slack, WhatsApp, WhatsApp.Root, ClickUp, ms-teams, Teams, Zoom*force-quit only Slack, WhatsApp, WhatsApp.Root, ClickUp*WOULD CLOSE (dry run, nothing closed)*WOULD FORCE-QUIT*") "-Plan lists, dry, what the app closer would close and force-quit"
     Check ($text -like "*CHROME RESTORE*") "and the Chrome restore setting, read only"
-    Check ($text -like "*PLAN time: suite phase 22:00 to 05:45 = 27900 s for 2 gate runs*") ("and the time budget of the suite phase (" + (($o | Where-Object { $_ -like "PLAN time*" }) -join "") + ")")
+    Check ($text -like "*PLAN time: suite phase 22:00 to 06:45 = 31500 s for 2 gate runs*") ("and the time budget of the suite phase (" + (($o | Where-Object { $_ -like "PLAN time*" }) -join "") + ")")
     # -AtTime stands in for the clock in the budget too: on 2026-11-06 at 02:16 the check above was red only because the
     # budget read the real clock, which was inside the window. These two hold at any real hour.
     $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\NightlyNet.ps1") -Plan -AtTime "2026-10-22T23:10:00" -NoCloseApps -WorkRoot $wr -Repos "Fix/Repo:pytest:main")
-    Check ((($o -join "`n") -like "*PLAN time: suite phase 23:10 to 05:45 = 23700 s for 2 gate runs*")) ("-AtTime inside the window starts the budget at that time (" + (($o | Where-Object { $_ -like "PLAN time*" }) -join "") + ")")
+    Check ((($o -join "`n") -like "*PLAN time: suite phase 23:10 to 06:45 = 27300 s for 2 gate runs*")) ("-AtTime inside the window starts the budget at that time (" + (($o | Where-Object { $_ -like "PLAN time*" }) -join "") + ")")
     $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\NightlyNet.ps1") -Plan -AtTime "2026-10-22T14:00:00" -NoCloseApps -WorkRoot $wr -Repos "Fix/Repo:pytest:main" -MinFreeGB 3.25)
     Check ((($o -join "`n") -like "*memory floor pytest 3.25 GB free*")) "-MinFreeGB is the one setting that moves the day floor"
     Check ((($o -join "`n") -like "*PLAN apps: -NoCloseApps, nothing would be closed*")) "-NoCloseApps: -Plan says nothing would be closed"
@@ -681,9 +681,9 @@ try {
     Check ((($o -join "`n") -like "*memory floor pytest 2.5 GB free, 1 GB commit headroom (night floors*floor: 2.5 GB free, 1 GB commit headroom (night floor)*")) "at 23:00 the night floor of the kind stands, whatever -MinFreeGB says"
     # T-0397: a run started at 01:00 is night 11-04's run, with that morning's cutoff and its own report names.
     $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\NightlyNet.ps1") -Plan -AtTime "2026-11-05T01:00:00" -NoCloseApps -WorkRoot $wr -Repos "Fix/Repo:pytest:main")
-    Check ((($o -join "`n") -like "*nightly net 2026-11-04: window open, cutoff 2026-11-05T06:15:00*")) "a start at 01:00 is labelled with the night's date and gets that morning's cutoff"
+    Check ((($o -join "`n") -like "*nightly net 2026-11-04: window open, cutoff 2026-11-05T07:15:00*")) "a start at 01:00 is labelled with the night's date and gets that morning's cutoff"
     $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\NightlyNet.ps1") -Plan -AtTime "2026-11-04T23:30:00" -NoCloseApps -WorkRoot $wr -Repos "Fix/Repo:pytest:main")
-    Check ((($o -join "`n") -like "*nightly net 2026-11-04: window open, cutoff 2026-11-05T06:15:00*")) "and a start at 23:30 is the same night with the same cutoff"
+    Check ((($o -join "`n") -like "*nightly net 2026-11-04: window open, cutoff 2026-11-05T07:15:00*")) "and a start at 23:30 is the same night with the same cutoff"
     # T-0564: THE INSTALLER IS THE NET'S THIRD DEFAULT REPO, AND RUNS IN A VENV OF ITS OWN. Its pinned requirements would downgrade psutil
     # (7.1.3 to 5.9.6) and urllib3 (2.7.0 to 2.5.0) in the shared python Universal runs in (pip install --dry-run, 2026-12-03). The defaults are
     # read from the tool's own parameter block, so a rename of the repo or a dropped entry is caught here and not on a night.
@@ -1785,6 +1785,36 @@ Write-Output ("heavy-slot: running " + $Script + " with 5 GB free, output in " +
     Check ($w.code -eq 1 -and (@($w.nodes) -join ",") -ceq "tests/test_a.py::test_b,tools/a/test_c.py") ("only the summary's FAILED and ERROR lines are failing nodes, never captured log or printed text (" + (@($w.nodes) -join ",") + ")")
     $w = Invoke-WrapReplay -Output $body -Code 1
     Check ($w.code -eq 70 -and -not $w.wrote) ("exit 1 with no summary names no test: not a verdict, 70, and no nodes file (" + $w.code + ")")
+
+    # T-0655: A NON-VERDICT LEAVES ITS EVIDENCE. On 2026-12-28 pytest-all ended "exit 70" and the cause was unknown, because
+    # the wrapper threw pytest's output away. Now the real pytest code and the last 200 lines go to <NodesFile>.nonverdict.txt.
+    function Invoke-WrapEvidence { param([string[]]$Output, [int]$Code, [string]$NodesName, [string]$Secret = "")
+        $txt = Join-Path $replay "ev-out.txt"
+        [System.IO.File]::WriteAllText($txt, (($Output -join "`r`n") + "`r`n"))
+        [System.IO.File]::WriteAllText((Join-Path $replay "python.cmd"), ("@echo off" + "`r`n" + "type """ + $txt + """" + "`r`n" + "exit /b " + $Code + "`r`n"))
+        $nf = Join-Path $replay $NodesName
+        $oldSecret = $env:T0655_SECRET_PROBE
+        try {
+            $env:PATH = $replay + ";" + $oldPath
+            if ($Secret -ne "") { $env:T0655_SECRET_PROBE = $Secret }
+            $out = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\nightly\pytest-wrap.ps1") -Tree $work -Mode all -NodesFile $nf); $ec = $LASTEXITCODE
+        } finally { $env:PATH = $oldPath; $env:T0655_SECRET_PROBE = $oldSecret }
+        $ef = $nf + ".nonverdict.txt"
+        return [pscustomobject]@{ code = $ec; out = ($out -join "`n"); file = $ef; has = (Test-Path -LiteralPath $ef); text = $(if (Test-Path -LiteralPath $ef) { [System.IO.File]::ReadAllText($ef) } else { "" }); wrote = (Test-Path -LiteralPath $nf) }
+    }
+    $long = @(1..300 | ForEach-Object { "pytest output line " + $_ })
+    $e1 = Invoke-WrapEvidence -Output $long -Code 3 -NodesName "ev1.txt" -Secret "t0655-secret-value-do-not-keep"
+    Check ($e1.code -eq 70 -and -not $e1.wrote -and $e1.has) ("a pytest code that is no verdict (3) still exits 70, writes no nodes file, and leaves an evidence file (" + $e1.code + ")")
+    Check ($e1.out -like "*pytest exited 3 *not a verdict*real pytest exit code 3*" -and $e1.out -like "*ev1.txt.nonverdict.txt*") ("the printed line carries the real pytest exit code and names the evidence file (" + $e1.out + ")")
+    $ev1Lines = @($e1.text -split "`n" | Where-Object { $_ -like "pytest output line *" })
+    Check ($e1.text -like "pytest exit code: 3*" -and $ev1Lines.Count -eq 200 -and $ev1Lines[0] -ceq "pytest output line 101" -and $ev1Lines[199] -ceq "pytest output line 300") ("the evidence file holds the real code and exactly the last 200 lines (" + $ev1Lines.Count + " lines, first " + $ev1Lines[0] + ")")
+    Check ($e1.text -notlike "*t0655-secret-value*" -and $e1.out -notlike "*t0655-secret-value*") "no environment variable is saved or printed"
+    $e2 = Invoke-WrapEvidence -Output @("short run", "no tests ran") -Code 5 -NodesName "ev1.txt"
+    Check ($e2.has -and $e2.text -like "pytest exit code: 5*" -and $e2.text -like "*no tests ran*" -and $e2.text -notlike "*pytest output line*") "the next run overwrites the evidence file, never appends to it"
+    $e3 = Invoke-WrapEvidence -Output @("1 passed in 0.10s") -Code 0 -NodesName "ev1.txt"
+    Check ($e3.code -eq 0 -and $e3.wrote -and -not $e3.has) "a run that has a verdict removes a stale evidence file"
+    $e4 = Invoke-WrapEvidence -Output $body -Code 1 -NodesName "ev4.txt"
+    Check ($e4.code -eq 70 -and $e4.has -and $e4.text -like "pytest exit code: 1*") "exit 1 with no failing node named is a non-verdict too and leaves its evidence"
 } finally {
     $env:HORDE_HOME = $oldHome
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue

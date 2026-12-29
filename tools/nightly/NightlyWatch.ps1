@@ -6,7 +6,7 @@
 # WHY IT EXISTS. On 2026-11-01 to 11-03 the nightly task fired an hour early, the net refused and nobody heard. PR 420
 # made a refused start tell M, but that lives INSIDE the net: it cannot catch a task that never fired, a disabled or
 # deleted task, a PC that was off, a run killed midway, or a tell that failed. This is a separate, independent checker,
-# run by its own scheduled task once each morning (07:15, after the report deadline). It runs no tests, sends nothing
+# run by its own scheduled task once each morning (08:00, after the report deadline of 07:30). It runs no tests, sends nothing
 # about the tests, and does not depend on the net having run. It judges the night that began yesterday at 22:00 by the
 # evidence on disk under the work folder (default %LOCALAPPDATA%\horde\nightly): nightly.log, reports\, */state.json.
 #

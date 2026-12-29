@@ -23,13 +23,13 @@ $d = Dec "2026-11-04 23:30"
 Check ((G $d "run") -eq $true -and (G $d "condition") -ceq "run" -and (G $d "night") -ceq "2026-11-04") "a night in its window, no report, no marker, no net running: run"
 $d = Dec "2026-11-05 01:00"
 Check ((G $d "run") -eq $true -and (G $d "night") -ceq "2026-11-04") "at 01:00 the night is still yesterday's date"
-foreach ($t in @("2026-11-04 21:59", "2026-11-04 14:00", "2026-11-05 06:30", "2026-11-05 12:00")) {
+foreach ($t in @("2026-11-04 21:59", "2026-11-04 14:00", "2026-11-05 07:30", "2026-11-05 12:00")) {
     $d = Dec $t
     Check ((G $d "run") -eq $false -and (G $d "condition") -ceq "outside the night window") ("outside the window at " + $t + ": no retry")
 }
-$d = Dec "2026-11-05 03:15:00"
-Check ((G $d "run") -eq $true -and (G $d "minutesLeft") -eq 180) "exactly 180 minutes before the 06:15 cutoff still runs"
-$d = Dec "2026-11-05 03:15:01"
+$d = Dec "2026-11-05 04:15:00"
+Check ((G $d "run") -eq $true -and (G $d "minutesLeft") -eq 180) "exactly 180 minutes before the 07:15 cutoff still runs"
+$d = Dec "2026-11-05 04:15:01"
 Check ((G $d "run") -eq $false -and (G $d "condition") -ceq "too little time") "a second less does not"
 $d = Dec "2026-11-05 05:00"
 Check ((G $d "run") -eq $false -and (G $d "condition") -ceq "too little time") "05:00 is too late"
@@ -53,12 +53,12 @@ $d = Dec "2026-11-04 23:30" -Names @("2026-11-04.txt") -Marker $true -Alive $tru
 Check ((G $d "condition") -ceq "report exists") "with several conditions the first decides, and it is named"
 $d = Dec "2026-11-04 23:30" -Marker $true -Alive $true
 Check ((G $d "condition") -ceq "already retried") "a marker is named before a running net"
-$d = Dec "2027-03-14 03:30"
-Check ((G $d "night") -ceq "2027-03-13" -and (G $d "run") -eq $false) "spring-forward morning: 03:30 belongs to night 03-13, with 165 minutes left, too little"
+$d = Dec "2027-03-14 04:30"
+Check ((G $d "night") -ceq "2027-03-13" -and (G $d "run") -eq $false) "spring-forward morning: 04:30 belongs to night 03-13, with 165 minutes left, too little"
 
 Write-Host ""
 Write-Host "--- the watcher: a retried night ---" -ForegroundColor Cyan
-$retryLog = "2026-11-04T22:00:02 nightly net 2026-11-04: window open, cutoff 2026-11-05T06:15:00, repos a`n2026-11-04T22:57:17 order: a`n2026-11-04T23:06:00 nightly retry 2026-11-04: the net is run once more after a restart`n2026-11-04T23:06:05 nightly net 2026-11-04: window open, cutoff 2026-11-05T06:15:00, repos a`n2026-11-05T05:00:00 report written: x`n2026-11-05T05:00:30 report sent to M (exit 0)"
+$retryLog = "2026-11-04T22:00:02 nightly net 2026-11-04: window open, cutoff 2026-11-05T07:15:00, repos a`n2026-11-04T22:57:17 order: a`n2026-11-04T23:06:00 nightly retry 2026-11-04: the net is run once more after a restart`n2026-11-04T23:06:05 nightly net 2026-11-04: window open, cutoff 2026-11-05T06:15:00, repos a`n2026-11-05T05:00:00 report written: x`n2026-11-05T05:00:30 report sent to M (exit 0)"
 $v = Get-HordeNightlyWatchVerdict -Date "2026-11-04" -LogText $retryLog -ReportNames @("2026-11-04.txt")
 Check ((G $v "status") -ceq "RAN" -and (G $v "missed") -eq $false) "a retried night that reported is RAN"
 $noRep = $retryLog.Substring(0, $retryLog.IndexOf("`n2026-11-05T05:00:00"))
@@ -173,7 +173,7 @@ try {
     $txt = $o -join "`n"
     Check ($LASTEXITCODE -eq 0 -and $txt -like "*dry run: nothing registered*" -and $txt -like "*task \Horde\HordeNightlyRetry*") ("-Plan registers nothing (" + $LASTEXITCODE + ") and names the separate task")
     Check ($txt -like "*trigger: at logon*" -and $txt -like "*NightlyRetry.ps1*" -and $txt -notlike "*HordeNightlyNet*") "it is a logon task running the retry script, not the net's task"
-    Check ($txt -like "*PT8H30M*" -and $txt -like "*multiple instances IgnoreNew*" -and $txt -like "*start on battery, not stopped on battery*") "with the net's settings: 8 h 30 min, one instance, battery"
+    Check ($txt -like "*PT9H30M*" -and $txt -like "*multiple instances IgnoreNew*" -and $txt -like "*start on battery, not stopped on battery*") "with the net's settings: 9 h 30 min, one instance, battery"
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }

@@ -3,16 +3,16 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\nightly\Register-NightlyWatchTask.ps1 [-Plan] [-WhatIf] [-HordeRoot <dir>]
 #       [-NoticeService <name> -NoticeSecretFile <path> -HordeHome <dir>] [-TellProgram <path>]
 #
-# The watcher (tools\nightly\NightlyWatch.ps1) runs once each morning at 07:15 local, after the nightly net's report
+# The watcher (tools\nightly\NightlyWatch.ps1) runs once each morning at 08:00 local (T-0655: was 07:15, before the night's new 07:30 end), after the nightly net's report
 # deadline, and says so when the night that began yesterday did not run. Same rules as Register-NightlyTask.ps1:
 #   - the daily trigger's StartBoundary is WALL-CLOCK time with NO offset and no Z (core Get-HordeNightlyTaskBoundary), so
-#     it stays 07:15 across a clock change (an offset made the nightly task fire an hour early on 2026-11-01 to 11-03);
+#     it stays 08:00 across a clock change (an offset made the nightly task fire an hour early on 2026-11-01 to 11-03);
 #   - runs as the current user (interactive, limited), the PC is not woken for it;
-#   - StartWhenAvailable: a PC that was off at 07:15 runs it as soon as it is on, because a machine that was off is one of
+#   - StartWhenAvailable: a PC that was off at 08:00 runs it as soon as it is on, because a machine that was off is one of
 #     the failures the watcher exists to catch;
 #   - a second trigger at the logon of the same user, 5 minutes after it (T-0460, core New-HordeNightlyWatchTriggers):
 #     on 2026-11-10 an update restarted the PC at 20:29 and it sat at the lock screen until 11:12 the next day. The task
-#     runs only while its user is logged on, so the 07:15 run was skipped, and StartWhenAvailable did not catch it up at
+#     runs only while its user is logged on, so that morning's run was skipped, and StartWhenAvailable did not catch it up at
 #     the logon. Run at logon, the watcher judges the last finished night; the same morning twice is a duplicate.
 # -NoticeService and -NoticeSecretFile (both or neither) are put on the task's command line to switch the founder's phone
 # channel on; only the PATH of the secret file is stored, never its content. A scheduled task has no HORDE_HOME of its
@@ -21,8 +21,8 @@
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [string]$HordeRoot = "",
-    [ValidateRange(0, 23)][int]$Hour = 7,
-    [ValidateRange(0, 59)][int]$Minute = 15,
+    [ValidateRange(0, 23)][int]$Hour = 8,
+    [ValidateRange(0, 59)][int]$Minute = 0,
     [string]$NoticeService = "",
     [string]$NoticeSecretFile = "",
     [string]$HordeHome = "",

@@ -5,7 +5,7 @@
 # limit of whoever held the slot was therefore the wait of every other lane: a nightly job that waited
 # for 4.5 GB the box did not have held the slot for about 2.5 hours and stood the whole fleet's heavy
 # queue still. Now nothing is held while waiting for anything:
-#   1. wait for idle-or-night (core/IdleState.ps1: 10 minutes without input, or 22:00 to 07:00);
+#   1. wait for idle-or-night (core/IdleState.ps1: 10 minutes without input, or 22:00 to 08:00);
 #   2. wait for free memory of at least -MinFreeGB;
 #   3. only then try the slot, in short slices, going back to 1 and 2 between slices;
 #   4. check again AFTER taking it. Memory can drop, or the person can sit down, between the check and

@@ -29,19 +29,19 @@ function RanLog { param([string]$D, [string]$Next)
 
 Write-Host ""
 Write-Host "--- the night to judge: the one that began yesterday at 22:00, by the calendar ---" -ForegroundColor Cyan
-$n = Get-HordeNightlyWatchNight -Now ([datetime]"2026-11-04 07:15")
-Check ((G $n "date") -ceq "2026-11-03") ("07:15 on 11-04 judges the night of 11-03 (" + (G $n "date") + ")")
-Check ((G $n "start") -eq [datetime]"2026-11-03 22:00" -and (G $n "end") -eq [datetime]"2026-11-04 06:30") "it began at 22:00 and ended at 06:30"
-Check ((G (Get-HordeNightlyWatchNight -Now ([datetime]"2026-11-02 07:15")) "date") -ceq "2026-11-01") "clock-change night: 07:15 on 11-02 (after the fall-back) judges 11-01, the 25-hour night"
-Check ((G (Get-HordeNightlyWatchNight -Now ([datetime]"2026-11-01 07:15")) "date") -ceq "2026-10-31") "and on the 25-hour day itself it judges 10-31"
-Check ((G (Get-HordeNightlyWatchNight -Now ([datetime]"2026-03-09 07:15")) "date") -ceq "2026-03-08") "spring forward: 07:15 on 03-09 judges 03-08, the 23-hour night"
-Check ((G (Get-HordeNightlyWatchNight -Now ([datetime]"2026-01-01 07:15")) "date") -ceq "2025-12-31") "across a new year"
-Check ((G (Get-HordeNightlyWatchNight -Now ([datetime]"2026-03-01 07:15")) "date") -ceq "2026-02-28") "across a month end"
-Check ((G (Get-HordeNightlyWatchNight -Now ([datetime]"2026-11-04 05:00")) "date") -ceq "2026-11-02") "before 06:30 last night is still running, so the one before is judged"
-Check ((G (Get-HordeNightlyWatchNight -Now ([datetime]"2026-11-04 06:30")) "date") -ceq "2026-11-03") "at 06:30 the night is over"
+$n = Get-HordeNightlyWatchNight -Now ([datetime]"2026-11-04 08:00")
+Check ((G $n "date") -ceq "2026-11-03") ("08:00 on 11-04 judges the night of 11-03 (" + (G $n "date") + ")")
+Check ((G $n "start") -eq [datetime]"2026-11-03 22:00" -and (G $n "end") -eq [datetime]"2026-11-04 07:30") "it began at 22:00 and ended at 07:30"
+Check ((G (Get-HordeNightlyWatchNight -Now ([datetime]"2026-11-02 08:00")) "date") -ceq "2026-11-01") "clock-change night: 08:00 on 11-02 (after the fall-back) judges 11-01, the 25-hour night"
+Check ((G (Get-HordeNightlyWatchNight -Now ([datetime]"2026-11-01 08:00")) "date") -ceq "2026-10-31") "and on the 25-hour day itself it judges 10-31"
+Check ((G (Get-HordeNightlyWatchNight -Now ([datetime]"2026-03-09 08:00")) "date") -ceq "2026-03-08") "spring forward: 08:00 on 03-09 judges 03-08, the 23-hour night"
+Check ((G (Get-HordeNightlyWatchNight -Now ([datetime]"2026-01-01 08:00")) "date") -ceq "2025-12-31") "across a new year"
+Check ((G (Get-HordeNightlyWatchNight -Now ([datetime]"2026-03-01 08:00")) "date") -ceq "2026-02-28") "across a month end"
+Check ((G (Get-HordeNightlyWatchNight -Now ([datetime]"2026-11-04 05:00")) "date") -ceq "2026-11-02") "before 07:30 last night is still running, so the one before is judged"
+Check ((G (Get-HordeNightlyWatchNight -Now ([datetime]"2026-11-04 07:30")) "date") -ceq "2026-11-03") "at 07:30 the night is over"
 Check ((Joined (Get-HordeNightlyWatchDates -Date "2026-11-02" -Count 4)) -ceq "2026-11-02 | 2026-11-01 | 2026-10-31 | 2026-10-30") "dates walk back one calendar day at a time across the clock change"
 Check (@(Get-HordeNightlyWatchDates -Date "2026-11-02" -Count 14).Count -eq 14) "and as many as asked for"
-Check ((Get-HordeNightlyTaskBoundary -Date ([datetime]"2026-11-05") -Hour 7 -Minute 15) -ceq "2026-11-05T07:15:00") "the watch task boundary is 07:15 wall-clock with no offset"
+Check ((Get-HordeNightlyTaskBoundary -Date ([datetime]"2026-11-05") -Hour 8 -Minute 0) -ceq "2026-11-05T08:00:00") "the watch task boundary is 08:00 wall-clock with no offset"
 Check ((Get-HordeNightlyTaskBoundary -Date ([datetime]"2026-11-05") -Hour 22) -ceq "2026-11-05T22:00:00") "and the nightly boundary is unchanged"
 
 Write-Host ""
@@ -206,8 +206,8 @@ $kmsg = Format-HordeNightlyWatchMessage -Decision (Get-HordeNightlyWatchDecision
 Check ((G $kmsg "founder") -like "*started on the night of 2026-11-04 but the PC restarted at 23:02 and stopped them*" -and (G $kmsg "founder") -notlike "*did not run*" -and (G $kmsg "m") -like "*the PC restarted at 23:02*") "and the phone and M say so, never 'did not run'"
 Check (((G $kmsg "founder") + (G $kmsg "m")) -cmatch '^[\x20-\x7E\n]*$' -and ((G $kmsg "founder") + (G $kmsg "m")) -notmatch '["<>;]') "in plain ASCII with no double quote, semicolon or angle bracket"
 Check ((G (KillVerdict ([datetime]"2026-11-05 02:10:00")) "rebootAt") -ceq "02:10") "a boot after midnight, still in the window, counts"
-Check ((G (KillVerdict ([datetime]"2026-11-05 06:30:00")) "rebootAt") -ceq "06:30") "and so does a boot at the window's end"
-foreach ($b in @("2026-11-04 21:40:00", "2026-11-04 22:00:01", "2026-11-05 06:30:01", "2026-11-05 14:00:00", "2026-11-06 03:00:00")) {
+Check ((G (KillVerdict ([datetime]"2026-11-05 07:30:00")) "rebootAt") -ceq "07:30") "and so does a boot at the window's end"
+foreach ($b in @("2026-11-04 21:40:00", "2026-11-04 22:00:01", "2026-11-05 07:30:01", "2026-11-05 14:00:00", "2026-11-06 03:00:00")) {
     $nv = KillVerdict ([datetime]$b)
     Check ((G $nv "rebootAt") -ceq "" -and (G $nv "detail") -like "*killed or crashed midway*" -and (G $nv "detail") -notlike "*restarted*") ("a boot at " + $b + " is no evidence for this run and claims no restart")
 }
@@ -284,7 +284,7 @@ try {
     Write-Host "--- the real script: a night that ran is silent ---" -ForegroundColor Cyan
     $rig = New-Rig
     Add-Night $rig "2026-11-03" "2026-11-04"
-    $r = Invoke-Watch $rig "2026-11-04 07:15" -Founder $true
+    $r = Invoke-Watch $rig "2026-11-04 08:00" -Founder $true
     Check ($r.code -eq 0) ("a ran night exits 0 (" + $r.code + ")")
     Check ((Lines $rig.rec).Count -eq 0 -and (Lines $rig.hrec).Count -eq 0) "and tells nobody"
     Check ((AlarmText $rig "2026-11-03") -eq "") "and leaves no alarm file"
@@ -294,9 +294,9 @@ try {
     Add-Night $thinRig "2026-11-01" "2026-11-02"
     Add-Night $thinRig "2026-11-02" "2026-11-03" -Headline $thinLine
     Add-Night $thinRig "2026-11-03" "2026-11-04" -Headline $thinLine
-    $r = Invoke-Watch $thinRig "2026-11-04 07:15" -More @("-Plan")
+    $r = Invoke-Watch $thinRig "2026-11-04 08:00" -More @("-Plan")
     Check ($r.out -like "*night 2026-11-03 is TOO FEW*streak 2,*") ("two thin nights after a whole one are a streak of 2 (" + $r.out + ")")
-    $r = Invoke-Watch $rig "2026-11-04 07:15" -Plan:$false -More @("-Plan")
+    $r = Invoke-Watch $rig "2026-11-04 08:00" -Plan:$false -More @("-Plan")
     Check ($r.code -eq 0 -and $r.out -like "*PLAN night 2026-11-03: RAN*") "-Plan prints the judgement"
 
     Write-Host ""
@@ -305,7 +305,7 @@ try {
     Add-Night $rig "2026-10-31" "2026-11-01"
     Add-Content -LiteralPath (Join-Path $rig.work "nightly.log") -Value @("2026-11-01T21:00:03 nightly net 2026-11-01: window CLOSED, cutoff 2026-11-01T06:15:00, repos a", "2026-11-01T21:00:03 outside the night window (22:00 to 06:30): nothing run") -Encoding Ascii
     [System.IO.File]::WriteAllText((Join-Path $rig.work "reports\2026-11-01-REFUSED.txt"), "NIGHTLY NET 2026-11-01: NOT RUN`n")
-    $r = Invoke-Watch $rig "2026-11-02 07:15" -Founder $true
+    $r = Invoke-Watch $rig "2026-11-02 08:00" -Founder $true
     $alarm = AlarmText $rig "2026-11-01"
     Check ($r.code -eq 0) ("both channels got it, exit 0 (" + $r.code + ")")
     Check ($alarm -like "*NIGHTLY WATCH 2026-11-01: MISSED, REFUSED*" -and $alarm -notlike "*in a row*") "the alarm file names the night and REFUSED, and a single night is not a streak"
@@ -321,13 +321,13 @@ try {
     Write-Host ""
     Write-Host "--- the real script: a PC that was off, an empty folder, no folder ---" -ForegroundColor Cyan
     $rig = New-Rig
-    $r = Invoke-Watch $rig "2026-11-04 07:15"
+    $r = Invoke-Watch $rig "2026-11-04 08:00"
     Check ($r.code -eq 0 -and (AlarmText $rig "2026-11-03") -like "*NOT STARTED*holds no log and no report*") "an empty work folder is an alarm, not silence"
     Check ((Lines $rig.rec).Count -eq 1 -and ((AlarmText $rig "2026-11-03") -like "*the founder phone channel is not configured*")) "M is told when the founder channel is off"
     Check ((Lines $rig.hrec).Count -eq 0) "and the phone is not called without a service and a secret file"
     $rig = New-Rig
     Remove-Item -LiteralPath $rig.work -Recurse -Force
-    $r = Invoke-Watch $rig "2026-11-04 07:15"
+    $r = Invoke-Watch $rig "2026-11-04 08:00"
     Check ($r.code -eq 0 -and (AlarmText $rig "2026-11-03") -like "*NOT STARTED*work folder does not exist*") "a work folder that does not exist is an alarm, and the alarm file is still left"
     Check ((Lines $rig.rec).Count -eq 1) "and M is told"
 
@@ -336,7 +336,7 @@ try {
     $rig = New-Rig
     Add-Night $rig "2026-11-02" "2026-11-03"
     Add-Content -LiteralPath (Join-Path $rig.work "nightly.log") -Value @("2026-11-03T22:00:05 nightly net 2026-11-03: window open, x", "2026-11-03T23:00:00 order: a") -Encoding Ascii
-    $r = Invoke-Watch $rig "2026-11-04 07:15"
+    $r = Invoke-Watch $rig "2026-11-04 08:00"
     Check ((AlarmText $rig "2026-11-03") -like "*MISSED, NOT REPORTED*") "a run killed midway is NOT REPORTED"
     $rig = New-Rig
     Add-Night $rig "2026-11-02" "2026-11-03"
@@ -344,14 +344,14 @@ try {
     [System.IO.File]::WriteAllText((Join-Path $rig.work "reports\2026-11-03.txt"), "Nightly net 2026-11-03: 1 newly red across 2 repos. COMPLETE.`n")
     $sd = Join-Path $rig.work "Fix__Hord"; [void][System.IO.Directory]::CreateDirectory($sd)
     [System.IO.File]::WriteAllText((Join-Path $sd "state.json"), '{ "lastTip": "", "units": {}, "pending": [ "2026-11-03: RED x", "2026-11-03: RED y" ] }')
-    $r = Invoke-Watch $rig "2026-11-04 07:15"
+    $r = Invoke-Watch $rig "2026-11-04 08:00"
     Check ((AlarmText $rig "2026-11-03") -like "*MISSED, NOT TOLD*tell failed*2 findings*pending*") "a report whose tell failed is NOT TOLD, with the pending findings counted"
 
     Write-Host ""
     Write-Host "--- the real script: ran but INCOMPLETE is a note to M only ---" -ForegroundColor Cyan
     $rig = New-Rig
     Add-Night $rig "2026-11-03" "2026-11-04" "INCOMPLETE: 4 units not run."
-    $r = Invoke-Watch $rig "2026-11-04 07:15" -Founder $true
+    $r = Invoke-Watch $rig "2026-11-04 08:00" -Founder $true
     Check ($r.code -eq 0 -and (Lines $rig.rec).Count -eq 1 -and (Lines $rig.hrec).Count -eq 0) "M hears the note and the phone does not"
     Check ((AlarmText $rig "2026-11-03") -like "*NOTE for M only, not a miss*INCOMPLETE: 4 units not run*") "and it says it is not a miss"
     $r = Invoke-Watch $rig "2026-11-04 08:00" -Founder $true
@@ -362,7 +362,7 @@ try {
     foreach ($case in @(@("offset", $xmlOffset, "*offset*"), @("disabled", $xmlOff, "*disabled*"), @("missing", $xmlNone, "*missing*"))) {
         $rig = New-Rig
         Add-Night $rig "2026-11-03" "2026-11-04"
-        $r = Invoke-Watch $rig "2026-11-04 07:15" -Xml $case[1] -Founder $true
+        $r = Invoke-Watch $rig "2026-11-04 08:00" -Xml $case[1] -Founder $true
         Check ($r.code -eq 0 -and (AlarmText $rig "2026-11-03") -like ("*the night ran, but the scheduled task looks wrong*TASK:" + $case[2])) ("a " + $case[0] + " task on a ran night alarms")
         Check ((Lines $rig.rec).Count -eq 1 -and (Lines $rig.hrec).Count -eq 1) ("and reaches M and the phone (" + $case[0] + ")")
     }
@@ -370,66 +370,66 @@ try {
     Write-Host ""
     Write-Host "--- the real script: one channel failing leaves the other, all failing is non-zero ---" -ForegroundColor Cyan
     $rig = New-Rig -HordeExit 1
-    $r = Invoke-Watch $rig "2026-11-04 07:15" -Founder $true
+    $r = Invoke-Watch $rig "2026-11-04 08:00" -Founder $true
     Check ($r.code -eq 0 -and (Lines $rig.rec).Count -eq 1) ("the phone failing leaves M sent, exit 0 (" + $r.code + ")")
     Check ((AlarmText $rig "2026-11-03") -like "*founder phone notice FAILED*") "and M is told the phone failed"
     $rig = New-Rig -TellExit 1
-    $r = Invoke-Watch $rig "2026-11-04 07:15" -Founder $true
+    $r = Invoke-Watch $rig "2026-11-04 08:00" -Founder $true
     Check ($r.code -eq 0 -and (Lines $rig.hrec).Count -eq 1) ("M failing leaves the phone sent, exit 0 (" + $r.code + ")")
     $rig = New-Rig -TellExit 1 -HordeExit 1
-    $r = Invoke-Watch $rig "2026-11-04 07:15" -Founder $true
+    $r = Invoke-Watch $rig "2026-11-04 08:00" -Founder $true
     Check ($r.code -eq 3) ("every channel failing exits 3 (" + $r.code + ")")
     Check ((AlarmText $rig "2026-11-03") -like "*MISSED, NOT STARTED*") "and the alarm file is the last resort"
-    $r = Invoke-Watch $rig "2026-11-04 07:20" -Founder $true
+    $r = Invoke-Watch $rig "2026-11-04 08:05" -Founder $true
     Check ($r.code -eq 3 -and (Lines $rig.rec).Count -eq 2) "an alarm that did not get through is tried again at the next run"
     $rig = New-Rig -TellExit 1
-    $r = Invoke-Watch $rig "2026-11-04 07:15"
+    $r = Invoke-Watch $rig "2026-11-04 08:00"
     Check ($r.code -eq 3) "with only M configured, M failing is all failed"
 
     Write-Host ""
     Write-Host "--- the real script: dedup, a streak, recovery, a corrupt memory ---" -ForegroundColor Cyan
     $rig = New-Rig
     Add-Night $rig "2026-10-31" "2026-11-01"
-    $r1 = Invoke-Watch $rig "2026-11-02 07:15"
-    $r1b = Invoke-Watch $rig "2026-11-02 07:20"
+    $r1 = Invoke-Watch $rig "2026-11-02 08:00"
+    $r1b = Invoke-Watch $rig "2026-11-02 08:05"
     Check ((Lines $rig.rec).Count -eq 1) "the same morning alarms once"
-    $r2 = Invoke-Watch $rig "2026-11-03 07:15"
+    $r2 = Invoke-Watch $rig "2026-11-03 08:00"
     Check ((Lines $rig.rec).Count -eq 2 -and (AlarmText $rig "2026-11-02") -like "*2 nights in a row*") "the next morning, still missed, alarms again and counts two nights in a row"
-    $r3 = Invoke-Watch $rig "2026-11-04 07:15"
+    $r3 = Invoke-Watch $rig "2026-11-04 08:00"
     Check ((Lines $rig.rec).Count -eq 3 -and (AlarmText $rig "2026-11-03") -like "*3 nights in a row*") "and the third says three"
     Add-Night $rig "2026-11-04" "2026-11-05"
-    $r4 = Invoke-Watch $rig "2026-11-05 07:15" -Founder $true
+    $r4 = Invoke-Watch $rig "2026-11-05 08:00" -Founder $true
     $rec4 = Lines $rig.rec
     Check ($rec4.Count -eq 4 -and (AlarmText $rig "2026-11-04") -like "*RECOVERED*3 nights in a row*") "a night that ran after three missed says so"
     Check ((Lines $rig.hrec).Count -eq 1 -and (Lines $rig.hrec)[0] -like "*ran again*3 missed nights*") "and tells the phone once"
     Add-Night $rig "2026-11-05" "2026-11-06"
-    $r5 = Invoke-Watch $rig "2026-11-06 07:15" -Founder $true
+    $r5 = Invoke-Watch $rig "2026-11-06 08:00" -Founder $true
     Check ((Lines $rig.rec).Count -eq 4 -and (Lines $rig.hrec).Count -eq 1) "recovery is said once: the next ran morning is quiet"
     $rig = New-Rig
     [System.IO.File]::WriteAllText((Join-Path $rig.work "watch-state.json"), "{ garbage ][")
-    $r = Invoke-Watch $rig "2026-11-04 07:15"
+    $r = Invoke-Watch $rig "2026-11-04 08:00"
     Check ($r.code -eq 0 -and (Lines $rig.rec).Count -eq 1) "a corrupt memory does not silence the alarm"
     $rig = New-Rig
     [System.IO.File]::WriteAllText((Join-Path $rig.work "watch-state.json"), "")
-    $r = Invoke-Watch $rig "2026-11-04 07:15"
+    $r = Invoke-Watch $rig "2026-11-04 08:00"
     Check ((Lines $rig.rec).Count -eq 1) "nor does an empty one"
     Write-Host ""
     Write-Host "--- the real script: a restart that killed the run is named (T-0397) ---" -ForegroundColor Cyan
     $rig = New-Rig
     Add-Content -LiteralPath (Join-Path $rig.work "nightly.log") -Value @("2026-11-03T22:00:02 nightly net 2026-11-03: window open, cutoff 2026-11-04T06:15:00, repos a", "2026-11-03T22:57:17 order: a") -Encoding Ascii
-    $r = Invoke-Watch $rig "2026-11-04 07:15" -Founder $true -Boot "2026-11-03 23:02:20"
+    $r = Invoke-Watch $rig "2026-11-04 08:00" -Founder $true -Boot "2026-11-03 23:02:20"
     Check ((AlarmText $rig "2026-11-03") -like "*NOT REPORTED*the PC restarted at 23:02 and killed the run*") "M is told the PC restarted at the boot time"
     Check ((Lines $rig.hrec).Count -eq 1 -and (Lines $rig.hrec)[0] -like "*the PC restarted at 23:02*" -and (Lines $rig.hrec)[0] -notlike "*did not run*") "and so is the phone"
     $rig = New-Rig
     Add-Content -LiteralPath (Join-Path $rig.work "nightly.log") -Value @("2026-11-03T22:00:02 nightly net 2026-11-03: window open, cutoff 2026-11-04T06:15:00, repos a", "2026-11-03T22:57:17 order: a") -Encoding Ascii
-    $r = Invoke-Watch $rig "2026-11-04 07:15" -Boot "2026-11-04 06:45:00"
+    $r = Invoke-Watch $rig "2026-11-04 08:00" -Boot "2026-11-04 07:45:00"
     Check ((AlarmText $rig "2026-11-03") -like "*NOT REPORTED*killed or crashed midway*" -and (AlarmText $rig "2026-11-03") -notlike "*restarted*") "a boot after the window is not blamed"
 
 
     Write-Host ""
     Write-Host "--- the real script: the dry run writes and sends nothing ---" -ForegroundColor Cyan
     $rig = New-Rig
-    $r = Invoke-Watch $rig "2026-11-04 07:15" -More @("-Plan")
+    $r = Invoke-Watch $rig "2026-11-04 08:00" -More @("-Plan")
     Check ($r.code -eq 0 -and (Lines $rig.rec).Count -eq 0 -and -not (Test-Path -LiteralPath (Join-Path $rig.work "watch-state.json")) -and (AlarmText $rig "2026-11-03") -eq "") "-Plan on a missed night sends nothing and leaves no file"
     Check ($r.out -like "*PLAN night 2026-11-03: NOT STARTED*" -and $r.out -like "*PLAN founder channel: OFF*") "and prints the judgement and the channel state"
 
@@ -438,7 +438,7 @@ try {
     $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\nightly\Register-NightlyWatchTask.ps1") -Plan -HordeRoot $root)
     $txt = $o -join "`n"
     Check ($LASTEXITCODE -eq 0 -and $txt -like "*dry run: nothing registered*") ("-Plan registers nothing (" + $LASTEXITCODE + ")")
-    Check ($txt -match '<StartBoundary>\d{4}-\d\d-\d\dT07:15:00</StartBoundary>' -and $txt -notmatch 'T07:15:00(Z|[+-]\d\d)') "the boundary is 07:15 with no offset"
+    Check ($txt -match '<StartBoundary>\d{4}-\d\d-\d\dT08:00:00</StartBoundary>' -and $txt -notmatch 'T08:00:00(Z|[+-]\d\d)') "the boundary is 08:00 with no offset"
     Check ($txt -like "*StartWhenAvailable*" -and $txt -like "*no wake*") "and says it runs when the PC is next on, without waking it"
     $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\nightly\Register-NightlyWatchTask.ps1") -WhatIf -HordeRoot $root -NoticeService nightly-watch -NoticeSecretFile $secret)
     $txt = $o -join "`n"
@@ -454,7 +454,7 @@ try {
     $daily = @($tr | Where-Object { $_.CimClass.CimClassName -eq "MSFT_TaskDailyTrigger" })
     $logon = @($tr | Where-Object { $_.CimClass.CimClassName -eq "MSFT_TaskLogonTrigger" })
     Check ($tr.Count -eq 2 -and $daily.Count -eq 1 -and $logon.Count -eq 1) ("two triggers: daily and at logon (" + $tr.Count + ")")
-    Check ($daily.Count -eq 1 -and ("" + $daily[0].StartBoundary) -ceq "2026-11-12T07:15:00") "the daily one is 07:15 wall-clock with no offset"
+    Check ($daily.Count -eq 1 -and ("" + $daily[0].StartBoundary) -ceq "2026-11-12T08:00:00") "the daily one is 08:00 wall-clock with no offset"
     Check ($logon.Count -eq 1 -and ("" + $logon[0].UserId) -ceq "HOST\someone") "the logon one is for that user only, not every logon"
     Check ($logon.Count -eq 1 -and ("" + $logon[0].Delay) -ceq "PT5M") "and waits 5 minutes after the logon, so the tell can land"
     $refused = $false
@@ -463,8 +463,8 @@ try {
     $o = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\nightly\Register-NightlyWatchTask.ps1") -Plan -HordeRoot $root)
     $txt = $o -join "`n"
     Check ($LASTEXITCODE -eq 0 -and $txt -match 'trigger: at logon of \S+ after PT5M') "-Plan prints the logon trigger it would register"
-    Check ($txt -match 'trigger: daily, <StartBoundary>\d{4}-\d\d-\d\dT07:15:00</StartBoundary>') "and the daily trigger, read from the same task object"
-    # The morning of 2026-11-11: the 07:15 run never happened, the first logon was 11:12. Run at that logon, the watcher judges
+    Check ($txt -match 'trigger: daily, <StartBoundary>\d{4}-\d\d-\d\dT08:00:00</StartBoundary>') "and the daily trigger, read from the same task object"
+    # The morning of 2026-11-11: the 08:00 run never happened, the first logon was 11:12. Run at that logon, the watcher judges
     # the night of 11-10 (not today's), says it did not start and that the PC restarted, and a second logon says nothing new.
     $lr = New-Rig
     Add-Night $lr "2026-11-09" "2026-11-10"

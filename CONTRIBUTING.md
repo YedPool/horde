@@ -415,7 +415,7 @@ its branch can break main when main moved under it").
    guard naming the PR, task, lane and merge sha, or "all green over N merges"; each checked merge
    sha is then appended to `guards-checked.jsonl` (`guards-owed.jsonl` is append-only). The named
    merge's owner fixes it first thing. It schedules nothing and checks no idle: the nightly
-   scheduler (T-0331) does, and reports to M by 07:00.
+   scheduler (T-0331) does, and reports to M by 07:30.
 
 ## 16. Horde never depends on a Microsoft Store package
 
