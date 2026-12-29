@@ -59,6 +59,16 @@ function Get-HordeIdleConfig {
     return [pscustomobject]@{ ok = $true; idleSeconds = [int]$s.values.idleSeconds; nightStartHour = [int]$s.values.nightStartHour; nightEndHour = [int]$s.values.nightEndHour; findings = @(); path = "" + $s.path }
 }
 
+function Get-HordeNetIdleConfig {
+    # The idle settings the NIGHTLY NET's own gate runs use (tools/HeavySlot.ps1 -NetRun, T-0655). The fleet's night stays
+    # whatever the settings say (22:00 to 07:00 by default); the net's window runs to 07:30 and it starts a unit up to 07:15,
+    # and the gate knows whole hours only, so for the net's runs the night ends at hour 8 at the earliest. The net refuses
+    # every start after its own cutoff, so nothing starts between 07:30 and 08:00. A settings file that ends the night later
+    # than 8 is kept; the start hour is never touched.
+    param([Parameter(Mandatory = $true)]$Config, [int]$NetEndHour = 8)
+    return [pscustomobject]@{ ok = $Config.ok; idleSeconds = $Config.idleSeconds; nightStartHour = $Config.nightStartHour; nightEndHour = [math]::Max([int]$Config.nightEndHour, $NetEndHour); findings = $Config.findings; path = $Config.path }
+}
+
 function Test-HordeNightHour {
     # Is a local hour (0 to 23) inside the night that runs from Start to End? The start hour is night, the
     # end hour is day; a night that crosses midnight (22 to 7) is both ends of the clock. Start equal to

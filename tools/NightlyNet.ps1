@@ -26,17 +26,17 @@
 #   may pass -StatusSender, a script taking -Uri -Headers -Body -TimeoutSeconds, which stands in for GitHub.
 #
 # THE FOUNDER'S RULE (2026-10-22). Merges no longer wait for test runs during the day. This run is the one
-# test run of the day: it covers every merge since the last one and reports to M by 07:00 EDT, naming the
+# test run of the day: it covers every merge since the last one and reports to M by 07:30 EDT, naming the
 # merge behind each NEW red. core/NightlyNet.ps1 holds what it decides (and is tested); this file is what it does.
 #
-# THE NIGHT. It starts at 22:00 or later and everything is over by 06:30 (a run is never started if it could
-# end after 06:15, which leaves -ReportReserveMinutes for the report and the tell); started outside the window it refuses
+# THE NIGHT. It starts at 22:00 or later and everything is over by 07:30 (a run is never started if it could
+# end after 07:15, which leaves -ReportReserveMinutes for the report and the tell); started outside the window it refuses
 # with exit 4 and runs nothing, after telling M (T-0397: a refused start is never silent; the schedule is
 # tools/nightly/Register-NightlyTask.ps1, wall-clock time with no offset). Every run goes through
 # tools/HeavySlot.ps1 in slot runs of -RunSeconds (at most 1800) and a SHORT -SlotWaitSeconds (default 900: a
 # lane that waits is said unrun, it never queues for hours, 2026-10-22), so the slot is free between runs. HeavySlot
 # itself waits for idle-or-night, which holds all night. THIS FILE REGISTERS NOTHING: whoever owns the
-# schedule starts it at 22:00 (execution time limit 8.5 hours).
+# schedule starts it at 22:00 (execution time limit 10.5 hours: elapsed time, so the fall-back night's 25 hours still reach 07:30 plus the report reserve).
 #
 # MEMORY (2026-10-24, after the night of 2026-10-23 ran 0 of 484 horde units: every gate waited its full 900 s for
 # 4.5 GB free on a box that had 1.1 to 2.5 GB all night):
@@ -49,7 +49,7 @@
 #   - the repos run FEWEST UNITS FIRST (core Get-HordeNightlyRepoOrder), so a small repo is never starved by horde;
 #   - a gate that gives up lists the top 8 process groups by working set in its .gate file, and the report names the
 #     top 3 of the last give-up.
-# NIGHT FLOORS (founder's YES, 2026-10-26, after 2026-10-25 ran 0 of 462 units again): inside 22:00 to 07:00 a gate
+# NIGHT FLOORS (founder's YES, 2026-10-26, after 2026-10-25 ran 0 of 462 units again): inside 22:00 to 08:00 (whole hours; the window ends 07:30) a gate
 #   is given its repo kind's night floor (core Get-HordeNightlyNightFloors, the one place they are set: horde units and
 #   the guards 1 GB free, the pytest run 2.5 GB free, 1 GB commit headroom for both); -MinFreeGB and
 #   -MinCommitHeadroomGB stay the floor outside those hours. HeavySlot's own defaults and its other callers are untouched.
@@ -66,7 +66,7 @@
 #   a symbolic link really made, the token's elevation, a working WSL distro list, a named wezfleet checkout) and a unit
 #   whose need is not met is SKIPPED with the reason: not run, not red, never green, one report line per reason.
 #
-# EACH REPO, in three phases over all repos (phase 1 may use the night up to 06:30 minus -BisectReserveMinutes):
+# EACH REPO, in three phases over all repos (phase 1 may use the night up to 07:30 minus -BisectReserveMinutes):
 #   1. own clone at origin/<branch>; the day's merges (first-parent, since the last run's tip, labelled from
 #      HORDE_HOME\merge\guards-owed.jsonl when present); the guards (horde: `horde merge -RunOwed -Json`, which this
 #      file calls and never reimplements; a horde without the verb answers "could not run", never green) and the
@@ -245,7 +245,7 @@ function Test-NightlyMayStart {
 
 function Get-NightlyFloor {
     # The memory floor a gate of this repo kind gets now (core Get-HordeNightlyMemoryFloor): the night floor inside
-    # 22:00 to 07:00, -MinFreeGB and -MinCommitHeadroomGB outside. -AtTime stands in for the clock (the suite).
+    # 22:00 to 08:00, -MinFreeGB and -MinCommitHeadroomGB outside. -AtTime stands in for the clock (the suite).
     param([string]$Kind)
     $at = $(if ($AtTime -ne "") { $now } else { Get-Date })
     return (Get-HordeNightlyMemoryFloor -Now $at -Kind $Kind -DayFreeGB $MinFreeGB -DayCommitGB $MinCommitHeadroomGB)
@@ -664,7 +664,7 @@ function Invoke-NightlyUnitQueue {
             # Only a run that finished as pytest does (exit 0, or 1 with the failing nodes it named) is a verdict. A timeout,
             # a crash, a missing python or a failed collection (the wrap says 70 and 71) is UNRUN, never green.
             $finished = (-not $r.timedOut) -and (Test-Path -LiteralPath $nf) -and (($r.code -eq 0) -or ($r.code -eq 1 -and $nodes.Count -gt 0))
-            if (-not $finished) { Write-NightlyNetLine ($Ctx.repo + " pytest-all did not finish as pytest does (exit " + $r.code + ", timed out " + $r.timedOut + ")"); $Ctx.incomplete = "the pytest run did not complete"; $Ctx.unrun++; continue }
+            if (-not $finished) { $evNote = $(if (Test-Path -LiteralPath ($nf + ".nonverdict.txt")) { "; the pytest evidence is in " + $nf + ".nonverdict.txt" } else { "" }); Write-NightlyNetLine ($Ctx.repo + " pytest-all did not finish as pytest does (exit " + $r.code + ", timed out " + $r.timedOut + ")" + $evNote); $Ctx.incomplete = "the pytest run did not complete"; $Ctx.unrun++; continue }
             foreach ($n in $nodes) { $Ctx.verdicts["pytest-node|" + $n] = "red" }
             # The run-level verdict stays green; red nodes are counted by their own verdicts. Only the log says how many.
             Write-NightlyNetLine ($Ctx.repo + " pytest-all -> " + $(if ($nodes.Count -eq 0) { "green" } else { "finished" }) + " in " + [int]$pclock.Elapsed.TotalSeconds + " s" + $(if ($nodes.Count -gt 0) { ", " + $nodes.Count + " nodes red" } else { "" }))
@@ -789,7 +789,7 @@ catch {
     $LogFile = Join-Path $fallback "nightly.log"
     $ReportDir = $fallback
 }
-# Runs end -ReportReserveMinutes (15) before 06:30, so the report, the tell and the save are done by then.
+# Runs end -ReportReserveMinutes (15) before 07:30, so the report, the tell and the save are done by then.
 $cutoff = Get-HordeNightlyRunCutoff -Now $now -ReportReserveMinutes $ReportReserveMinutes
 $inWindow = Test-HordeNightlyWindow -Now $now
 Write-NightlyNetLine ("nightly net " + $Date + ": window " + $(if ($inWindow) { "open" } else { "CLOSED" }) + ", cutoff " + $cutoff.ToString("s") + ", repos " + ($Repos -join ", "))
@@ -817,10 +817,10 @@ function Write-NightlyMailCopy {
 if (-not $inWindow -and -not $Plan) {
     # Never a silent refusal (T-0397): three nights in a row (2026-11-01 to 11-03) started an hour early, ran nothing
     # and told nobody. M hears it, and the exit stays 4 whether or not the tell gets through.
-    Write-NightlyNetLine "outside the night window (22:00 to 06:30): nothing run"
+    Write-NightlyNetLine "outside the night window (22:00 to 07:30): nothing run"
     try {
         $refused = Join-Path $ReportDir ($Date + "-REFUSED.txt")
-        [System.IO.File]::WriteAllText($refused, (ConvertTo-HordeNightlyText ("NIGHTLY NET " + $Date + ": NOT RUN, started at " + $now.ToString("yyyy-MM-dd HH:mm", $Inv) + ", outside the night window (22:00 to 06:30), so nothing ran. Check the schedule's start time. Log: " + $LogFile)) + "`n")
+        [System.IO.File]::WriteAllText($refused, (ConvertTo-HordeNightlyText ("NIGHTLY NET " + $Date + ": NOT RUN, started at " + $now.ToString("yyyy-MM-dd HH:mm", $Inv) + ", outside the night window (22:00 to 07:30), so nothing ran. Check the schedule's start time. Log: " + $LogFile)) + "`n")
         [void](Send-NightlyReport $refused)
     } catch { Write-NightlyNetLine ("the refused-start report failed: " + $_.Exception.Message) }
     exit 4
@@ -857,7 +857,7 @@ try {
     # Fewest units first (core Get-HordeNightlyRepoOrder): the night of 2026-10-23 never reached the 2-unit repo.
     $counts = @($ctxs | ForEach-Object { @(Get-NightlyUnits $_).Count })
     $ctxs = @(@(Get-HordeNightlyRepoOrder -Counts $counts) | ForEach-Object { $ctxs[$_] })
-    Write-NightlyNetLine ("order: " + (@($ctxs | ForEach-Object { $_.repo }) -join ", ") + "; memory floor " + (Get-NightlyFloorText @($ctxs | ForEach-Object { $_.kind })) + " (night floors 22:00 to 07:00, by day " + $MinFreeGB.ToString($Inv) + " GB free and " + $MinCommitHeadroomGB.ToString($Inv) + " GB commit headroom); slot wait " + $SlotWaitSeconds + " s, " + $ShortSlotWaitSeconds + " s after a memory give-up")
+    Write-NightlyNetLine ("order: " + (@($ctxs | ForEach-Object { $_.repo }) -join ", ") + "; memory floor " + (Get-NightlyFloorText @($ctxs | ForEach-Object { $_.kind })) + " (night floors 22:00 to 08:00, by day " + $MinFreeGB.ToString($Inv) + " GB free and " + $MinCommitHeadroomGB.ToString($Inv) + " GB commit headroom); slot wait " + $SlotWaitSeconds + " s, " + $ShortSlotWaitSeconds + " s after a memory give-up")
     # The bisect reserve is kept only when there is a merge to bisect over: with none in any repo (a first night has
     # none), no unit can be bisected, and the suite phase gets the whole night.
     $reserve = $(if (@($ctxs | ForEach-Object { @($_.merges) }).Count -gt 0) { $BisectReserveMinutes } else { 0 })
@@ -869,7 +869,7 @@ try {
             Write-Host ("  python: " + $(if (@($VenvRepos) -contains $c.repo) { "venv " + (Join-Path $c.dir "venv") + " (requirements.txt installed there, the shared python untouched)" } else { "the shared python on the PATH" }))
             foreach ($n in $c.notes) { Write-Host ("  note: " + $n) }
             $pf = Get-NightlyFloor $c.kind
-            Write-Host ("  floor: " + $pf.freeGB.ToString($Inv) + " GB free, " + $pf.commitGB.ToString($Inv) + " GB commit headroom (" + $(if ($pf.night) { "night floor" } else { "day floor: -AtTime is outside 22:00 to 07:00" }) + ")")
+            Write-Host ("  floor: " + $pf.freeGB.ToString($Inv) + " GB free, " + $pf.commitGB.ToString($Inv) + " GB commit headroom (" + $(if ($pf.night) { "night floor" } else { "day floor: -AtTime is outside 22:00 to 08:00" }) + ")")
         }
         # THE APPS, dry: what the closer would close now, and the Chrome restore setting (read only).
         if ($NoCloseApps) { Write-Host "PLAN apps: -NoCloseApps, nothing would be closed" }
@@ -961,7 +961,7 @@ try {
     Write-NightlyNetLine ("report written: " + $file)
     # Released here, after the bisects and the report (T-0447): the night of 2026-11-08 released it before its bisects, two
     # lanes' retry loops took the slot within a second, and the night's only bisect gave up after 900 s. A bisect step may
-    # start only if it ends by the run cutoff (06:15), and its gate ends it at its run limit, so the claim is gone by then.
+    # start only if it ends by the run cutoff (07:15), and its gate ends it at its run limit, so the claim is gone by then.
     if ($null -ne $claim) { $claim.Dispose(); $claim = $null; Write-NightlyNetLine "bisects and report done: first claim on the heavy slot released" }
     # THE POST (T-0562), after the report file is written and before the tell: send what was decided, log each line, and rewrite the report with what
     # happened (posted, NOT posted and why). Never throws, so a failed post, or a report that cannot be rewritten, never fails the night.

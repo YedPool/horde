@@ -6,7 +6,7 @@
 # WHY IT EXISTS. On 2026-11-01 to 11-03 the nightly task fired an hour early, the net refused and nobody heard. PR 420
 # made a refused start tell M, but that lives INSIDE the net: it cannot catch a task that never fired, a disabled or
 # deleted task, a PC that was off, a run killed midway, or a tell that failed. This is a separate, independent checker,
-# run by its own scheduled task once each morning (07:15, after the report deadline). It runs no tests, sends nothing
+# run by its own scheduled task once each morning (08:00, after the report deadline of 07:30). It runs no tests, sends nothing
 # about the tests, and does not depend on the net having run. It judges the night that began yesterday at 22:00 by the
 # evidence on disk under the work folder (default %LOCALAPPDATA%\horde\nightly): nightly.log, reports\, */state.json.
 #
@@ -45,6 +45,10 @@ param(
     [string]$NoticeSecretFile = "",
     [string]$TaskName = "\Horde\HordeNightlyNet",
     [string]$TaskXmlFile = "",
+    [string]$RetryTaskName = "\Horde\HordeNightlyRetry",
+    [string]$RetryTaskXmlFile = "",
+    [string]$WatchTaskName = "\Horde\HordeNightlyWatch",
+    [string]$WatchTaskXmlFile = "",
     [ValidateRange(0, 900)][int]$TellRetrySeconds = 60,
     [ValidateRange(1, 5)][int]$TellTries = 2,
     [ValidateRange(2, 60)][int]$Lookback = 14,
@@ -100,10 +104,12 @@ function Write-WatchFile {
 function Get-WatchTaskXml {
     # The task's XML, or "" when it is missing or unreadable. -TaskXmlFile stands in for the scheduler (the suite): a
     # file that is not there is a missing task. The real scheduler is only ever read, with schtasks /Query.
-    if ($TaskXmlFile -ne "") { return (Read-WatchText $TaskXmlFile) }
+    # -Name and -File say which task: the net's by default, or the retry's and the watcher's (T-0655).
+    param([string]$Name = $TaskName, [string]$File = $TaskXmlFile)
+    if ($File -ne "") { return (Read-WatchText $File) }
     try {
-        $r = Invoke-HordeNightlyProcess -FilePath (Join-Path $env:SystemRoot "System32\schtasks.exe") -ArgumentList @("/Query", "/TN", $TaskName, "/XML") -TimeoutSeconds 60
-        if ($r.timedOut -or $r.code -ne 0) { Write-NightlyWatchLine ("schtasks could not read " + $TaskName + " (exit " + $r.code + ")"); return "" }
+        $r = Invoke-HordeNightlyProcess -FilePath (Join-Path $env:SystemRoot "System32\schtasks.exe") -ArgumentList @("/Query", "/TN", $Name, "/XML") -TimeoutSeconds 60
+        if ($r.timedOut -or $r.code -ne 0) { Write-NightlyWatchLine ("schtasks could not read " + $Name + " (exit " + $r.code + ")"); return "" }
         return (@($r.lines) -join "`n")
     } catch { Write-NightlyWatchLine ("schtasks failed: " + $_.Exception.Message); return "" }
 }
@@ -155,7 +161,18 @@ try {
     }
     $verdict = $verdicts[0]
     $streak = Get-HordeNightlyWatchStreak -Verdicts $verdicts
-    $taskFindings = @(Get-HordeNightlyWatchTaskFindings -TaskXml (Get-WatchTaskXml))
+    $taskFindings = @(Get-HordeNightlyWatchTaskFindings -TaskXml (Get-WatchTaskXml) -Kind "net")
+    # T-0655: the retry and the watcher tasks are read too, so a task still on its old settings says so. A retry or watcher task that cannot be
+    # read adds nothing here (it may not be registered on this machine); the suite supplies them with -RetryTaskXmlFile and -WatchTaskXmlFile, and
+    # a suite that gave -TaskXmlFile only never reads the real scheduler for them.
+    if ($RetryTaskXmlFile -ne "" -or $TaskXmlFile -eq "") {
+        $rx = Get-WatchTaskXml -Name $RetryTaskName -File $RetryTaskXmlFile
+        if ($rx -ne "") { $taskFindings += @(Get-HordeNightlyWatchTaskFindings -TaskXml $rx -Kind "retry" | ForEach-Object { "retry task: " + $_ }) }
+    }
+    if ($WatchTaskXmlFile -ne "" -or $TaskXmlFile -eq "") {
+        $wx = Get-WatchTaskXml -Name $WatchTaskName -File $WatchTaskXmlFile
+        if ($wx -ne "") { $taskFindings += @(Get-HordeNightlyWatchTaskFindings -TaskXml $wx -Kind "watch" | ForEach-Object { "watcher task: " + $_ }) }
+    }
     $state = Read-HordeNightlyWatchState -Text (Read-WatchText $StateFile)
     $decision = Get-HordeNightlyWatchDecision -Verdict $verdict -Streak $streak -TaskFindings $taskFindings -State $state
     Write-NightlyWatchLine ("watch " + $now.ToString("yyyy-MM-dd HH:mm") + ": night " + $date + " is " + $verdict.status + " (" + $verdict.detail + "), streak " + $streak + ", task findings " + $taskFindings.Count + ", decision " + $decision.kind)

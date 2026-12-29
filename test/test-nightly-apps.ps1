@@ -20,17 +20,17 @@ $work = Join-Path ([System.IO.Path]::GetTempPath()) ("horde-nightly-apps-" + [gu
 $started = @()
 
 Write-Host ""
-Write-Host "--- the night floors: per repo kind inside 22:00 to 07:00, the day floor outside ---" -ForegroundColor Cyan
+Write-Host "--- the night floors: per repo kind inside 22:00 to 08:00, the day floor outside ---" -ForegroundColor Cyan
 $f = Get-HordeNightlyMemoryFloor -Now (Dt "23:00") -Kind "horde" -DayFreeGB 4.5 -DayCommitGB 2
 Check ($f.freeGB -eq 1.0 -and $f.commitGB -eq 1.0 -and $f.night) ("a horde unit or the guards at 23:00: 1 GB free, 1 GB commit headroom (" + $f.freeGB + ", " + $f.commitGB + ")")
 $f = Get-HordeNightlyMemoryFloor -Now (Dt "03:00") -Kind "pytest" -DayFreeGB 4.5 -DayCommitGB 2
 Check ($f.freeGB -eq 2.5 -and $f.commitGB -eq 1.0) ("the pytest run at 03:00: 2.5 GB free, 1 GB commit headroom (" + $f.freeGB + ", " + $f.commitGB + ")")
 $f = Get-HordeNightlyMemoryFloor -Now (Dt "22:00") -Kind "horde" -DayFreeGB 4.5 -DayCommitGB 2
 Check ($f.freeGB -eq 1.0) "22:00 is night"
-$f = Get-HordeNightlyMemoryFloor -Now (Dt "06:59") -Kind "horde" -DayFreeGB 4.5 -DayCommitGB 2
-Check ($f.freeGB -eq 1.0) "06:59 is night"
-$f = Get-HordeNightlyMemoryFloor -Now (Dt "07:00") -Kind "horde" -DayFreeGB 4.5 -DayCommitGB 2
-Check ($f.freeGB -eq 4.5 -and $f.commitGB -eq 2 -and -not $f.night) "07:00 is day: the day floor, unchanged"
+$f = Get-HordeNightlyMemoryFloor -Now (Dt "07:59") -Kind "horde" -DayFreeGB 4.5 -DayCommitGB 2
+Check ($f.freeGB -eq 1.0) "07:59 is night"
+$f = Get-HordeNightlyMemoryFloor -Now (Dt "08:00") -Kind "horde" -DayFreeGB 4.5 -DayCommitGB 2
+Check ($f.freeGB -eq 4.5 -and $f.commitGB -eq 2 -and -not $f.night) "08:00 is day: the day floor, unchanged"
 $f = Get-HordeNightlyMemoryFloor -Now (Dt "21:59") -Kind "pytest" -DayFreeGB 4.5 -DayCommitGB 2
 Check ($f.freeGB -eq 4.5 -and $f.commitGB -eq 2) "21:59 is day"
 $f = Get-HordeNightlyMemoryFloor -Now (Dt "23:00") -Kind "other" -DayFreeGB 4.5 -DayCommitGB 2

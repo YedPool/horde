@@ -10,7 +10,7 @@
 #   - ONLY WHEN THE PC IS IDLE: 10 minutes without keyboard or mouse input (core/IdleState.ps1 Read-HordeIdleSeconds,
 #     GetLastInputInfo; idleSeconds of <HORDE_HOME>\settings\idle.json). If he is at it, or the input clock cannot be
 #     read, nothing is closed and the closer tries again every 15 minutes until the cutoff.
-#   - ONLY IN THE NIGHT WINDOW (22:00 to 06:30), by the real clock.
+#   - ONLY IN THE NIGHT WINDOW (22:00 to 07:30), by the real clock.
 #   - GRACEFUL FIRST: WM_CLOSE to every VISIBLE top-level window of those processes, found with EnumWindows by
 #     process id (the browser has one process with many windows, so its main window alone is not enough), then up
 #     to 60 s for them to end. The window's own program closes it, as a click on its close button would.

@@ -67,6 +67,19 @@ try {
     Check ($s.allowed -eq $false -and $s.why -ceq "busy" -and $s.night -eq $false) "07:00, 599 s: not allowed"
     $s = Get-HordeIdleState -Config $cfg -Now (At "07:00:00") -Reader (Known 600)
     Check ($s.allowed -eq $true -and $s.why -ceq "idle") "07:00, 600 s: allowed (idle)"
+    # T-0655: the NET's own gate runs see night to 08:00 so a unit it starts 07:00 to 07:15 is not held for idle; the fleet's rule is untouched.
+    $nc = Get-HordeNetIdleConfig -Config $cfg
+    Check ($nc.nightEndHour -eq 8 -and $nc.nightStartHour -eq 22 -and $nc.idleSeconds -eq 600 -and $cfg.nightEndHour -eq 7) "the net's idle config ends the night at 8 and leaves the start, the threshold and the fleet's own config alone"
+    $s = Get-HordeIdleState -Config $nc -Now (At "07:10:00") -Reader (Known 0)
+    Check ($s.allowed -eq $true -and $s.why -ceq "night") "07:10, 0 s, the net's gate: allowed (night)"
+    $s = Get-HordeIdleState -Config $cfg -Now (At "07:10:00") -Reader (Known 0)
+    Check ($s.allowed -eq $false -and $s.why -ceq "busy") "07:10, 0 s, the fleet's gate: still not allowed (22:00 to 07:00 stands)"
+    $s = Get-HordeIdleState -Config $nc -Now (At "08:00:00") -Reader (Known 0)
+    Check ($s.allowed -eq $false) "08:00, 0 s, the net's gate: day again"
+    $late = [pscustomobject]@{ ok = $true; idleSeconds = 600; nightStartHour = 22; nightEndHour = 10; findings = @(); path = "" }
+    Check ((Get-HordeNetIdleConfig -Config $late).nightEndHour -eq 10) "a settings file that ends the night after 8 is kept for the net"
+    $hsText = [System.IO.File]::ReadAllText((Join-Path $root "tools\HeavySlot.ps1"))
+    Check ($hsText -match '(?m)^\s*if \(\$NetRun\) \{ \$idleCfg = Get-HordeNetIdleConfig -Config \$idleCfg \}') "HeavySlot gives the net's idle config to -NetRun runs only"
     $s = Get-HordeIdleState -Config $cfg -Now (At "13:05:09") -Reader (Known 4000)
     Check ($s.time -ceq "13:05:09" -and $s.idleSeconds -eq 4000 -and $s.needSeconds -eq 600 -and $s.idleKnown) "the state carries the time, the seconds and the threshold it used"
 

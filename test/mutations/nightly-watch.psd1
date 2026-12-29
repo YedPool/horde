@@ -139,5 +139,26 @@
         @{ Name = "watch-daily-boundary-keeps-the-offset"
            Find = '$daily.StartBoundary = Get-HordeNightlyTaskBoundary -Date $First.Date -Hour $Hour -Minute $Minute'
            Replace = '$daily.StartBoundary = $daily.StartBoundary' }
+        @{ Name = "reboot-evidence-window-ends-at-the-old-hour"
+           Find = '$winEnd = $dayStart.AddDays(1).AddHours(7).AddMinutes(30)'
+           Replace = '$winEnd = $dayStart.AddDays(1).AddHours(6).AddMinutes(30)' }
+        @{ Name = "stale-net-task-limit-not-flagged"
+           Find = 'if ($null -ne $mins -and $mins -gt 0 -and $mins -lt 630) {'
+           Replace = 'if ($false) {' }
+        @{ Name = "task-limit-threshold-one-minute-short"
+           Find = '$mins -lt 630) {'
+           Replace = '$mins -lt 629) {' }
+        @{ Name = "no-limit-is-flagged"
+           Find = '$mins -gt 0 -and $mins -lt 630'
+           Replace = '$mins -ge 0 -and $mins -lt 630' }
+        @{ Name = "limit-judged-on-every-kind"
+           Find = 'if ($Kind -ceq "net" -or $Kind -ceq "retry") {'
+           Replace = 'if ($true) {' }
+        @{ Name = "stale-watcher-time-not-flagged"
+           Find = '[int]$m.Groups[2].Value) -lt 450) {'
+           Replace = '[int]$m.Groups[2].Value) -lt 0) {' }
+        @{ Name = "watcher-threshold-at-07-15"
+           Find = '[int]$m.Groups[2].Value) -lt 450) {'
+           Replace = '[int]$m.Groups[2].Value) -lt 435) {' }
     )
 }

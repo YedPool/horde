@@ -5,6 +5,7 @@
 #                judged by DIFFERENCE between nights, never by this exit code alone (the night's report does that).
 #                Any other outcome exits 70 (pytest crashed, was interrupted, found nothing, or exited 1 without naming a failing
 #                node) or 71 (python is missing) and writes NO nodes file: the net reads that as the run not done, never green.
+#                A 70 from a code that is no verdict also writes <NodesFile>.nonverdict.txt (the real pytest code and the last 200 lines of its output).
 #   -Mode nodes  only the node ids listed in -NodesFile (one per line), the way a bisect asks; exit 0 green, 1 red,
 #                and 4 or 5 (pytest found nothing to run: the test is not in this commit) is passed on for the caller to read.
 #   -Mode flake8 the critical flake8 classes (E9, F63, F7, F82) over the whole tree; exit 0 clean, 1 findings.
@@ -78,7 +79,20 @@ $named = @(foreach ($l in $lines) {
     if ($inSummary -and $l -match '^(FAILED|ERROR) ') { ($l -replace '^(FAILED|ERROR) ', '') -replace ' - .*$', '' }
 })
 $failed = @($named | Sort-Object -Unique)
-if ($code -eq 0) { [System.IO.File]::WriteAllText($NodesFile, "`n"); exit 0 }
-if ($code -eq 1 -and $failed.Count -gt 0) { [System.IO.File]::WriteAllText($NodesFile, (($failed -join "`n") + "`n")); exit 1 }
-Write-Output ("pytest-wrap: pytest exited " + $code + " with " + $failed.Count + " failing nodes named: not a verdict")
+# THE EVIDENCE OF A NON-VERDICT (T-0655). On 2026-12-28 pytest-all ended "did not finish as pytest does (exit 70)" and nothing said why:
+# the output above went to the unit's own log and the real pytest code was never kept. A code that is no verdict now leaves
+# <NodesFile>.nonverdict.txt: the real pytest exit code and the LAST 200 LINES of pytest's stdout (its summary, a crash trace or the
+# "no tests ran" line). Overwritten each run; a run with a verdict removes a stale one. Only pytest's own output is saved: no
+# environment variable is read or written. Only stdout is kept: a native command is never wrapped in 2>&1 under PowerShell 5.1.
+$evidenceFile = $NodesFile + ".nonverdict.txt"
+if ($code -eq 0) { Remove-Item -LiteralPath $evidenceFile -Force -ErrorAction SilentlyContinue; [System.IO.File]::WriteAllText($NodesFile, "`n"); exit 0 }
+if ($code -eq 1 -and $failed.Count -gt 0) { Remove-Item -LiteralPath $evidenceFile -Force -ErrorAction SilentlyContinue; [System.IO.File]::WriteAllText($NodesFile, (($failed -join "`n") + "`n")); exit 1 }
+$tail = @($lines | Select-Object -Last 200 | ForEach-Object { "" + $_ })
+$evidenceNote = ""
+try {
+    $evidence = @(("pytest exit code: " + $code), ("failing nodes named: " + $failed.Count), ("last " + $tail.Count + " lines of pytest output follow"), "-----") + $tail
+    [System.IO.File]::WriteAllText($evidenceFile, (($evidence -join "`n") + "`n"))
+    $evidenceNote = "; the last " + $tail.Count + " lines are in " + $evidenceFile
+} catch { $evidenceNote = "; the evidence file could not be written" }
+Write-Output ("pytest-wrap: pytest exited " + $code + " with " + $failed.Count + " failing nodes named: not a verdict (real pytest exit code " + $code + ")" + $evidenceNote)
 exit 70

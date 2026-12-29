@@ -250,5 +250,11 @@
         @{ Name = "mail-body-drops-the-full-report-tail"
            Find = 'if ($tail -ne "") { $out.Add($tail) }'
            Replace = 'if ($false) { $out.Add($tail) }' }
+        @{ Name = "window-closes-at-the-old-end-hour"
+           Find = 'param([datetime]$Now, [int]$StartHour = 22, [int]$EndHour = 7, [int]$EndMinute = 30)'
+           Replace = 'param([datetime]$Now, [int]$StartHour = 22, [int]$EndHour = 6, [int]$EndMinute = 30)' }
+        @{ Name = "label-flips-at-the-old-end-hour"
+           Find = 'param([datetime]$Time, [int]$EndHour = 7, [int]$EndMinute = 30)'
+           Replace = 'param([datetime]$Time, [int]$EndHour = 6, [int]$EndMinute = 30)' }
     )
 }

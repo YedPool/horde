@@ -34,5 +34,29 @@
         @{ Name = "error-lines-of-the-summary-are-dropped"
            Find = '$l -match ''^(FAILED|ERROR) '''
            Replace = '$l -match ''^FAILED ''' }
+        @{ Name = "evidence-keeps-the-first-lines-not-the-last-200"
+           Find = '$lines | Select-Object -Last 200 |'
+           Replace = '$lines | Select-Object -First 200 |' }
+        @{ Name = "evidence-keeps-only-100-lines"
+           Find = '$lines | Select-Object -Last 200 |'
+           Replace = '$lines | Select-Object -Last 100 |' }
+        @{ Name = "evidence-file-is-never-written"
+           Find = '    [System.IO.File]::WriteAllText($evidenceFile, (($evidence -join "`n") + "`n"))'
+           Replace = '    $evidence = $evidence' }
+        @{ Name = "evidence-appends-instead-of-overwriting"
+           Find = '    [System.IO.File]::WriteAllText($evidenceFile, (($evidence -join "`n") + "`n"))'
+           Replace = '    [System.IO.File]::AppendAllText($evidenceFile, (($evidence -join "`n") + "`n"))' }
+        @{ Name = "evidence-loses-the-real-pytest-exit-code"
+           Find = '@(("pytest exit code: " + $code), '
+           Replace = '@(("pytest exit code: 70"), ' }
+        @{ Name = "printed-line-loses-the-real-pytest-exit-code"
+           Find = 'not a verdict (real pytest exit code " + $code + ")"'
+           Replace = 'not a verdict (real pytest exit code 70)"' }
+        @{ Name = "a-verdict-leaves-a-stale-evidence-file"
+           Find = 'if ($code -eq 0) { Remove-Item -LiteralPath $evidenceFile -Force -ErrorAction SilentlyContinue; '
+           Replace = 'if ($code -eq 0) { ' }
+        @{ Name = "a-red-verdict-leaves-a-stale-evidence-file"
+           Find = 'if ($code -eq 1 -and $failed.Count -gt 0) { Remove-Item -LiteralPath $evidenceFile -Force -ErrorAction SilentlyContinue; '
+           Replace = 'if ($code -eq 1 -and $failed.Count -gt 0) { ' }
     )
 }

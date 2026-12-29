@@ -339,6 +339,8 @@ $main = {
     Write-HordeHeavySlotLine ("heavy-slot: waiting for the slot " + $SlotName + " for " + $Script)
     $idleCfg = Get-HordeIdleConfig
     if (-not $idleCfg.ok) { throw ($idleCfg.findings -join " ") }
+    # The net's own gate runs (-NetRun) see its night to 08:00, so a unit it starts from 07:00 to 07:15 is not held for ten idle minutes; every other run keeps the fleet's 22:00 to 07:00 (T-0655).
+    if ($NetRun) { $idleCfg = Get-HordeNetIdleConfig -Config $idleCfg }
     # WAIT FIRST, TAKE LAST (core/HeavySlotAcquire.ps1): idle-or-night, then memory, then the slot, each
     # checked again after the take; nothing is held while waiting for any of them, and -WaitSeconds
     # bounds the whole. The slot itself is waited for in slices, so Ctrl+C is seen between them: one long
@@ -367,7 +369,7 @@ $main = {
         -Say { param($line) Write-HordeHeavySlotLine $line }
     if ($got.state -cne "held") {
         if ($got.blocker -ceq "idle") { $script:code = 128; Write-HordeHeavySlotLine ("heavy-slot: gave up after " + $WaitSeconds + " s waiting for the PC to be idle or for night; nothing was run"); return }
-        if ($got.blocker -ceq "claim") { Write-HordeHeavySlotLine ("heavy-slot: gave up after " + $WaitSeconds + " s: the nightly net has first claim on the slot until its report is written, at the latest about 06:30; nothing was run. Try again after that."); return }
+        if ($got.blocker -ceq "claim") { Write-HordeHeavySlotLine ("heavy-slot: gave up after " + $WaitSeconds + " s: the nightly net has first claim on the slot until its report is written, at the latest about 07:30; nothing was run. Try again after that."); return }
         if ($got.blocker -ceq "memory") { Write-HordeHeavySlotLine ("heavy-slot: gave up after " + $WaitSeconds + " s waiting for " + $MinFreeGB + " GB of free memory (now " + (Get-HordeHeavySlotFreeGB) + "); nothing was run"); Write-HordeHeavySlotHolders; return }
         if ($got.blocker -ceq "commit") { Write-HordeHeavySlotLine ("heavy-slot: gave up after " + $WaitSeconds + " s waiting for " + $MinCommitHeadroomGB + " GB of commit headroom (now " + (Get-HordeHeavySlotCommitHeadroomGB) + "); nothing was run"); Write-HordeHeavySlotHolders; return }
         if ($got.blocker -ceq "turn") { Write-HordeHeavySlotLine ("heavy-slot: gave up after " + $WaitSeconds + " s waiting for the slot: earlier waiters ready to run went first; nothing was run"); return }

@@ -36,5 +36,11 @@
         @{ Name = "settings-refusal-falls-back"
            Find = 'if ($s.state -ceq "refused") { return [pscustomobject]@{ ok = $false;'
            Replace = 'if ($false) { return [pscustomobject]@{ ok = $false;' }
+        @{ Name = "net-gate-night-ends-with-the-fleets"
+           Find = 'nightEndHour = [math]::Max([int]$Config.nightEndHour, $NetEndHour)'
+           Replace = 'nightEndHour = [int]$Config.nightEndHour' }
+        @{ Name = "net-gate-changes-the-fleets-night-start"
+           Find = 'nightStartHour = $Config.nightStartHour; nightEndHour = [math]::Max'
+           Replace = 'nightStartHour = 0; nightEndHour = [math]::Max' }
     )
 }
