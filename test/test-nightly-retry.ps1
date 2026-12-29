@@ -58,7 +58,7 @@ Check ((G $d "night") -ceq "2027-03-13" -and (G $d "run") -eq $false) "spring-fo
 
 Write-Host ""
 Write-Host "--- the watcher: a retried night ---" -ForegroundColor Cyan
-$retryLog = "2026-11-04T22:00:02 nightly net 2026-11-04: window open, cutoff 2026-11-05T07:15:00, repos a`n2026-11-04T22:57:17 order: a`n2026-11-04T23:06:00 nightly retry 2026-11-04: the net is run once more after a restart`n2026-11-04T23:06:05 nightly net 2026-11-04: window open, cutoff 2026-11-05T06:15:00, repos a`n2026-11-05T05:00:00 report written: x`n2026-11-05T05:00:30 report sent to M (exit 0)"
+$retryLog = "2026-11-04T22:00:02 nightly net 2026-11-04: window open, cutoff 2026-11-05T07:15:00, repos a`n2026-11-04T22:57:17 order: a`n2026-11-04T23:06:00 nightly retry 2026-11-04: the net is run once more after a restart`n2026-11-04T23:06:05 nightly net 2026-11-04: window open, cutoff 2026-11-05T07:15:00, repos a`n2026-11-05T05:00:00 report written: x`n2026-11-05T05:00:30 report sent to M (exit 0)"
 $v = Get-HordeNightlyWatchVerdict -Date "2026-11-04" -LogText $retryLog -ReportNames @("2026-11-04.txt")
 Check ((G $v "status") -ceq "RAN" -and (G $v "missed") -eq $false) "a retried night that reported is RAN"
 $noRep = $retryLog.Substring(0, $retryLog.IndexOf("`n2026-11-05T05:00:00"))
@@ -173,7 +173,7 @@ try {
     $txt = $o -join "`n"
     Check ($LASTEXITCODE -eq 0 -and $txt -like "*dry run: nothing registered*" -and $txt -like "*task \Horde\HordeNightlyRetry*") ("-Plan registers nothing (" + $LASTEXITCODE + ") and names the separate task")
     Check ($txt -like "*trigger: at logon*" -and $txt -like "*NightlyRetry.ps1*" -and $txt -notlike "*HordeNightlyNet*") "it is a logon task running the retry script, not the net's task"
-    Check ($txt -like "*PT9H30M*" -and $txt -like "*multiple instances IgnoreNew*" -and $txt -like "*start on battery, not stopped on battery*") "with the net's settings: 9 h 30 min, one instance, battery"
+    Check ($txt -like "*PT10H30M*" -and $txt -like "*multiple instances IgnoreNew*" -and $txt -like "*start on battery, not stopped on battery*") "with the net's settings: 10 h 30 min, one instance, battery"
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }

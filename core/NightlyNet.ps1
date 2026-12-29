@@ -1502,7 +1502,7 @@ function Get-HordeNightlyWatchTaskFindings {
     # An empty -TaskXml means the task could not be read: missing. Findings count even on a night that ran, because the
     # next night is what they threaten: a disabled task, a trigger that is off, no trigger, or a StartBoundary that
     # carries an offset or a Z (it pins one UTC instant, so the start moves an hour at every clock change: 11-01 to 11-03).
-    param([string]$TaskXml = "")
+    param([string]$TaskXml = "", [string]$Kind = "")
     if ("" + $TaskXml -eq "") { return @("the scheduled task is missing or could not be read") }
     $doc = New-Object System.Xml.XmlDocument
     try { $doc.LoadXml($TaskXml) } catch { return @("the scheduled task definition could not be parsed") }
@@ -1517,7 +1517,36 @@ function Get-HordeNightlyWatchTaskFindings {
         $sb = $t.SelectSingleNode("*[local-name()='StartBoundary']")
         if ($null -ne $sb -and $sb.InnerText.Trim() -match '(Z|[+-]\d\d:?\d\d)$') { $found += ("a trigger StartBoundary carries an offset (" + $sb.InnerText.Trim() + "), so the start moves at a clock change") }
     }
+    # T-0655, STALE TASKS REPORT THEMSELVES. The night now ends at 07:30, but a task registered before that keeps its old
+    # settings until its registrar is run again: a net task with an 8 h 30 min limit is stopped by the scheduler at 06:30, a
+    # watcher at 07:15 judges a night still running. -Kind says which task this XML is: "net" or "retry" (the execution time
+    # limit must be at least PT10H30M, ELAPSED time, so the 25-hour fall-back night still reaches 07:30 plus the report
+    # reserve; PT0S is no limit) and "watch" (no daily trigger before 07:30, the end of the night). Any other kind adds nothing.
+    if ($Kind -ceq "net" -or $Kind -ceq "retry") {
+        $lim = $doc.SelectSingleNode("//*[local-name()='Settings']/*[local-name()='ExecutionTimeLimit']")
+        if ($null -ne $lim) {
+            $mins = ConvertFrom-HordeTaskDurationMinutes -Text $lim.InnerText.Trim()
+            if ($null -ne $mins -and $mins -gt 0 -and $mins -lt 630) { $found += ("the scheduled task's execution time limit is " + $lim.InnerText.Trim() + ", below PT10H30M: it is stopped before the night ends at 07:30, so register it again with its Register script") }
+        }
+    }
+    if ($Kind -ceq "watch") {
+        foreach ($t in $triggers) {
+            $sb = $t.SelectSingleNode("*[local-name()='StartBoundary']")
+            if ($null -eq $sb) { continue }
+            $m = [regex]::Match($sb.InnerText.Trim(), 'T(\d\d):(\d\d)')
+            if ($m.Success -and ([int]$m.Groups[1].Value * 60 + [int]$m.Groups[2].Value) -lt 450) { $found += ("a trigger of the watcher task starts at " + $m.Groups[1].Value + ":" + $m.Groups[2].Value + ", before the night ends at 07:30, so it would call a night still running missed: register it again with Register-NightlyWatchTask.ps1") }
+        }
+    }
     return @($found | ForEach-Object { ConvertTo-HordeNightlyText $_ })
+}
+
+function ConvertFrom-HordeTaskDurationMinutes {
+    # The minutes of an ISO 8601 duration as the task scheduler writes it (P1DT2H30M, PT10H30M, PT0S), or $null when it is not one.
+    param([string]$Text)
+    $m = [regex]::Match("" + $Text, '^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$')
+    if (-not $m.Success -or $Text -ceq "P" -or $Text -ceq "PT") { return $null }
+    $g = { param($i) if ($m.Groups[$i].Success) { [double]$m.Groups[$i].Value } else { 0.0 } }
+    return ((& $g 1) * 1440 + (& $g 2) * 60 + (& $g 3) + (& $g 4) / 60)
 }
 
 function New-HordeNightlyWatchTriggers {

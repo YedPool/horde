@@ -36,7 +36,7 @@
 # tools/HeavySlot.ps1 in slot runs of -RunSeconds (at most 1800) and a SHORT -SlotWaitSeconds (default 900: a
 # lane that waits is said unrun, it never queues for hours, 2026-10-22), so the slot is free between runs. HeavySlot
 # itself waits for idle-or-night, which holds all night. THIS FILE REGISTERS NOTHING: whoever owns the
-# schedule starts it at 22:00 (execution time limit 8.5 hours).
+# schedule starts it at 22:00 (execution time limit 10.5 hours: elapsed time, so the fall-back night's 25 hours still reach 07:30 plus the report reserve).
 #
 # MEMORY (2026-10-24, after the night of 2026-10-23 ran 0 of 484 horde units: every gate waited its full 900 s for
 # 4.5 GB free on a box that had 1.1 to 2.5 GB all night):
@@ -664,7 +664,7 @@ function Invoke-NightlyUnitQueue {
             # Only a run that finished as pytest does (exit 0, or 1 with the failing nodes it named) is a verdict. A timeout,
             # a crash, a missing python or a failed collection (the wrap says 70 and 71) is UNRUN, never green.
             $finished = (-not $r.timedOut) -and (Test-Path -LiteralPath $nf) -and (($r.code -eq 0) -or ($r.code -eq 1 -and $nodes.Count -gt 0))
-            if (-not $finished) { Write-NightlyNetLine ($Ctx.repo + " pytest-all did not finish as pytest does (exit " + $r.code + ", timed out " + $r.timedOut + ")"); $Ctx.incomplete = "the pytest run did not complete"; $Ctx.unrun++; continue }
+            if (-not $finished) { $evNote = $(if (Test-Path -LiteralPath ($nf + ".nonverdict.txt")) { "; the pytest evidence is in " + $nf + ".nonverdict.txt" } else { "" }); Write-NightlyNetLine ($Ctx.repo + " pytest-all did not finish as pytest does (exit " + $r.code + ", timed out " + $r.timedOut + ")" + $evNote); $Ctx.incomplete = "the pytest run did not complete"; $Ctx.unrun++; continue }
             foreach ($n in $nodes) { $Ctx.verdicts["pytest-node|" + $n] = "red" }
             # The run-level verdict stays green; red nodes are counted by their own verdicts. Only the log says how many.
             Write-NightlyNetLine ($Ctx.repo + " pytest-all -> " + $(if ($nodes.Count -eq 0) { "green" } else { "finished" }) + " in " + [int]$pclock.Elapsed.TotalSeconds + " s" + $(if ($nodes.Count -gt 0) { ", " + $nodes.Count + " nodes red" } else { "" }))

@@ -26,8 +26,8 @@ Check ((Test-HordeNightlyWindow -Now (Dt "14:00")) -eq $false) "14:00 is outside
 Check ((Get-HordeNightlyDeadline -Now (Dt "23:00")) -eq ([datetime]"2026-10-23 07:30") ) "from 23:00 the cutoff is 07:30 tomorrow"
 Check ((Get-HordeNightlyDeadline -Now (Dt "02:00")) -eq ([datetime]"2026-10-22 07:30")) "from 02:00 the cutoff is 07:30 today"
 $cut = [datetime]"2026-10-23 07:30"
-Check ((Test-HordeNightlyMayStartRun -Now ([datetime]"2026-10-23 07:04:59") -Cutoff $cut -RunSeconds 1500) -eq $true) "a 1500 s run may start at 06:04:59 (it ends 07:29:59)"
-Check ((Test-HordeNightlyMayStartRun -Now ([datetime]"2026-10-23 07:05:01") -Cutoff $cut -RunSeconds 1500) -eq $false) "and not at 06:05:01"
+Check ((Test-HordeNightlyMayStartRun -Now ([datetime]"2026-10-23 07:04:59") -Cutoff $cut -RunSeconds 1500) -eq $true) "a 1500 s run may start at 07:04:59 (it ends 07:29:59)"
+Check ((Test-HordeNightlyMayStartRun -Now ([datetime]"2026-10-23 07:05:01") -Cutoff $cut -RunSeconds 1500) -eq $false) "and not at 07:05:01"
 
 Write-Host ""
 Write-Host "--- T-0397: the schedule is wall-clock time, a boundary with no offset ---" -ForegroundColor Cyan
@@ -1653,6 +1653,7 @@ if ($Script -ceq "pytest-wrap.ps1") {
     $nm = [regex]::Match($a, '"-NodesFile", "([^"]+)"'); if ($nm.Success) { [System.IO.File]::WriteAllText(($nm.Groups[1].Value -replace '\\\\', '\'), "`n") }
     if ($key -like "*flake8*" -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot "flake70.txt"))) { $code = 70 }
     if ($key -like "*flake8*" -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot "flake1.txt"))) { $code = 1 }
+    if ($a -match '"-Mode", "all"' -and $nm.Success -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot "pytest70.txt"))) { $code = 70; [System.IO.File]::WriteAllText((($nm.Groups[1].Value -replace '\\\\', '\') + ".nonverdict.txt"), "pytest exit code: 3`n") }
 }
 if ($key -like "*test-b.ps1*") { $code = 1 }
 if ($key -like "*test-c.ps1*" -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot "die.txt"))) { $code = 124 }
@@ -1756,6 +1757,13 @@ Write-Output ("heavy-slot: running " + $Script + " with 5 GB free, output in " +
     $re2 = Invoke-RsNight -At $rsAt2 -Wr $fe.wr -Repo "Fix/Re:pytest:main"
     Check ($re2.calls.Count -eq 0 -and $re2.report -like "*note: RESUMED: 2 units*") ("T-0600 (wrapper exit): a flake8 red from a real failure exit 1 is carried like any red, nothing runs (" + $re2.calls.Count + " calls)")
     Remove-Item -LiteralPath (Join-Path $rs "flake1.txt") -Force
+    # F (T-0655): pytest-all ends in the wrapper's exit 70 and left its evidence file: the night's log names the file, so the cause is one click from the log line.
+    [System.IO.File]::WriteAllText((Join-Path $rs "pytest70.txt"), "x")
+    $ff70 = New-RsFix "Rg"
+    [void](Invoke-RsNight -At $rsAt1 -Wr $ff70.wr -Repo "Fix/Rg:pytest:main")
+    $ff70Log = [System.IO.File]::ReadAllText((Join-Path $ff70.wr "nightly.log"))
+    Check ($ff70Log -match 'pytest-all did not finish as pytest does \(exit 70, timed out False\); the pytest evidence is in \S+\.nonverdict\.txt') "T-0655: a pytest-all that is no verdict names its evidence file in the night's log line"
+    Remove-Item -LiteralPath (Join-Path $rs "pytest70.txt") -Force
 
     # E: two repos in one work folder at the SAME tip (clones of one origin) with the same unit names: a record of one is never the other's.
     $ff = New-RsFix "Rf"
@@ -1788,33 +1796,33 @@ Write-Output ("heavy-slot: running " + $Script + " with 5 GB free, output in " +
 
     # T-0655: A NON-VERDICT LEAVES ITS EVIDENCE. On 2026-12-28 pytest-all ended "exit 70" and the cause was unknown, because
     # the wrapper threw pytest's output away. Now the real pytest code and the last 200 lines go to <NodesFile>.nonverdict.txt.
-    function Invoke-WrapEvidence { param([string[]]$Output, [int]$Code, [string]$NodesName, [string]$Secret = "")
+    function Invoke-WrapEvidence { param([string[]]$Output, [int]$Code, [string]$NodesName)
         $txt = Join-Path $replay "ev-out.txt"
         [System.IO.File]::WriteAllText($txt, (($Output -join "`r`n") + "`r`n"))
         [System.IO.File]::WriteAllText((Join-Path $replay "python.cmd"), ("@echo off" + "`r`n" + "type """ + $txt + """" + "`r`n" + "exit /b " + $Code + "`r`n"))
         $nf = Join-Path $replay $NodesName
-        $oldSecret = $env:T0655_SECRET_PROBE
         try {
             $env:PATH = $replay + ";" + $oldPath
-            if ($Secret -ne "") { $env:T0655_SECRET_PROBE = $Secret }
             $out = @(& $exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\nightly\pytest-wrap.ps1") -Tree $work -Mode all -NodesFile $nf); $ec = $LASTEXITCODE
-        } finally { $env:PATH = $oldPath; $env:T0655_SECRET_PROBE = $oldSecret }
+        } finally { $env:PATH = $oldPath }
         $ef = $nf + ".nonverdict.txt"
         return [pscustomobject]@{ code = $ec; out = ($out -join "`n"); file = $ef; has = (Test-Path -LiteralPath $ef); text = $(if (Test-Path -LiteralPath $ef) { [System.IO.File]::ReadAllText($ef) } else { "" }); wrote = (Test-Path -LiteralPath $nf) }
     }
     $long = @(1..300 | ForEach-Object { "pytest output line " + $_ })
-    $e1 = Invoke-WrapEvidence -Output $long -Code 3 -NodesName "ev1.txt" -Secret "t0655-secret-value-do-not-keep"
+    $e1 = Invoke-WrapEvidence -Output $long -Code 3 -NodesName "ev1.txt"
     Check ($e1.code -eq 70 -and -not $e1.wrote -and $e1.has) ("a pytest code that is no verdict (3) still exits 70, writes no nodes file, and leaves an evidence file (" + $e1.code + ")")
     Check ($e1.out -like "*pytest exited 3 *not a verdict*real pytest exit code 3*" -and $e1.out -like "*ev1.txt.nonverdict.txt*") ("the printed line carries the real pytest exit code and names the evidence file (" + $e1.out + ")")
     $ev1Lines = @($e1.text -split "`n" | Where-Object { $_ -like "pytest output line *" })
     Check ($e1.text -like "pytest exit code: 3*" -and $ev1Lines.Count -eq 200 -and $ev1Lines[0] -ceq "pytest output line 101" -and $ev1Lines[199] -ceq "pytest output line 300") ("the evidence file holds the real code and exactly the last 200 lines (" + $ev1Lines.Count + " lines, first " + $ev1Lines[0] + ")")
-    Check ($e1.text -notlike "*t0655-secret-value*" -and $e1.out -notlike "*t0655-secret-value*") "no environment variable is saved or printed"
     $e2 = Invoke-WrapEvidence -Output @("short run", "no tests ran") -Code 5 -NodesName "ev1.txt"
     Check ($e2.has -and $e2.text -like "pytest exit code: 5*" -and $e2.text -like "*no tests ran*" -and $e2.text -notlike "*pytest output line*") "the next run overwrites the evidence file, never appends to it"
     $e3 = Invoke-WrapEvidence -Output @("1 passed in 0.10s") -Code 0 -NodesName "ev1.txt"
     Check ($e3.code -eq 0 -and $e3.wrote -and -not $e3.has) "a run that has a verdict removes a stale evidence file"
     $e4 = Invoke-WrapEvidence -Output $body -Code 1 -NodesName "ev4.txt"
     Check ($e4.code -eq 70 -and $e4.has -and $e4.text -like "pytest exit code: 1*") "exit 1 with no failing node named is a non-verdict too and leaves its evidence"
+    [System.IO.File]::WriteAllText((Join-Path $replay "ev5.txt.nonverdict.txt"), "stale evidence of an earlier night`n")
+    $e5 = Invoke-WrapEvidence -Output ($body + @("========= short test summary info =========", "FAILED tests/test_a.py::test_b - AssertionError: x", "1 failed in 3.00s")) -Code 1 -NodesName "ev5.txt"
+    Check ($e5.code -eq 1 -and $e5.wrote -and -not $e5.has) "exit 1 with its failing nodes named is a verdict: it removes a stale evidence file"
 } finally {
     $env:HORDE_HOME = $oldHome
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue

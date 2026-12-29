@@ -55,5 +55,8 @@
         @{ Name = "a-verdict-leaves-a-stale-evidence-file"
            Find = 'if ($code -eq 0) { Remove-Item -LiteralPath $evidenceFile -Force -ErrorAction SilentlyContinue; '
            Replace = 'if ($code -eq 0) { ' }
+        @{ Name = "a-red-verdict-leaves-a-stale-evidence-file"
+           Find = 'if ($code -eq 1 -and $failed.Count -gt 0) { Remove-Item -LiteralPath $evidenceFile -Force -ErrorAction SilentlyContinue; '
+           Replace = 'if ($code -eq 1 -and $failed.Count -gt 0) { ' }
     )
 }

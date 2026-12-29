@@ -81,7 +81,7 @@ try {
         }
         $prio = Get-HordeTestMember -Object $task -Path "Settings.Priority"
         Check ($prio -eq 4) ($s.label + ": the stored priority is 4 (read back: " + $prio + ")")
-        Check ($task.Settings.ExecutionTimeLimit -eq "PT9H30M" -and $task.Settings.MultipleInstances -eq "IgnoreNew") ($s.label + ": and the other settings are as before (9 h 30 min, IgnoreNew)")
+        Check ($task.Settings.ExecutionTimeLimit -eq "PT10H30M" -and $task.Settings.MultipleInstances -eq "IgnoreNew") ($s.label + ": and the other settings are as before (10 h 30 min, IgnoreNew)")
         Unregister-ScheduledTask -TaskPath $folder -TaskName $s.name -Confirm:$false
         $gone = @(Get-ScheduledTask -TaskPath $folder -TaskName $s.name -ErrorAction SilentlyContinue)
         Check ($gone.Count -eq 0) ($s.label + ": the throwaway task is unregistered and gone")

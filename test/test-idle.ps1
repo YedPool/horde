@@ -1,9 +1,9 @@
 # IS "IDLE OR NIGHT" ANSWERED RIGHT AT EVERY EDGE, AND DOES `horde idle` SAY IT WITH THE RIGHT EXIT CODE?
 #
 # core/IdleState.ps1 and cli/commands/idle.ps1 (T-0331; the founder's rule of 2026-10-22: suites, guards,
-# mutation runs and reviews start only after 10 minutes without input, or from 22:00 to 08:00 local).
+# mutation runs and reviews start only after 10 minutes without input, or from 22:00 to 07:00 local).
 # The clock and the input reader are injected, so no real wait and no real input is needed: 21:59 and
-# 22:00, 07:59 and 08:00, 599 s and 600 s, an unreadable input clock by day and by night, a reader that
+# 22:00, 06:59 and 07:00, 599 s and 600 s, an unreadable input clock by day and by night, a reader that
 # throws, the settings file (defaults, a custom one, a refused one), the wait with a fake clock, and the
 # real command line in a process of its own with a HORDE_HOME of its own.
 
@@ -32,7 +32,7 @@ try {
     $cfg = Get-HordeIdleConfig -HordeHome $cfgHome
     Write-Host ""
     Write-Host "--- the settings: defaults, a custom file, a refused file ---" -ForegroundColor Cyan
-    Check ($cfg.ok -and $cfg.idleSeconds -eq 600 -and $cfg.nightStartHour -eq 22 -and $cfg.nightEndHour -eq 8) "no file: 600 s, night 22 to 8"
+    Check ($cfg.ok -and $cfg.idleSeconds -eq 600 -and $cfg.nightStartHour -eq 22 -and $cfg.nightEndHour -eq 7) "no file: 600 s, night 22 to 7"
     $c2 = Get-HordeIdleConfig -HordeHome (New-Home "custom" '{ "schemaVersion": 1, "settings": { "idleSeconds": 300, "nightStartHour": 23, "nightEndHour": 5 } }')
     Check ($c2.ok -and $c2.idleSeconds -eq 300 -and $c2.nightStartHour -eq 23 -and $c2.nightEndHour -eq 5) "a file overrides each of the three"
     $c3 = Get-HordeIdleConfig -HordeHome (New-Home "bad" '{ "schemaVersion": 1, "settings": { "idleSeconds": 0 } }')
@@ -41,12 +41,12 @@ try {
     Check (-not $c4.ok) "a key that is not declared refuses the file"
 
     Write-Host ""
-    Write-Host "--- the night hour: both ends of 22 to 8, and the other shapes ---" -ForegroundColor Cyan
+    Write-Host "--- the night hour: both ends of 22 to 7, and the other shapes ---" -ForegroundColor Cyan
     Check ((Test-HordeNightHour -Hour 21) -eq $false) "21 (21:59) is day"
     Check ((Test-HordeNightHour -Hour 22) -eq $true) "22 (22:00) is night"
     Check ((Test-HordeNightHour -Hour 23) -eq $true -and (Test-HordeNightHour -Hour 0) -eq $true -and (Test-HordeNightHour -Hour 3) -eq $true) "23, 0 and 3 are night"
-    Check ((Test-HordeNightHour -Hour 7) -eq $true) "7 (07:59) is night (the net window ends 07:30, T-0655)"
-    Check ((Test-HordeNightHour -Hour 8) -eq $false) "8 (08:00) is day"
+    Check ((Test-HordeNightHour -Hour 6) -eq $true) "6 (06:59) is night"
+    Check ((Test-HordeNightHour -Hour 7) -eq $false) "7 (07:00) is day"
     Check ((Test-HordeNightHour -Hour 12) -eq $false) "noon is day"
     Check ((Test-HordeNightHour -Hour 2 -Start 1 -End 5) -eq $true -and (Test-HordeNightHour -Hour 5 -Start 1 -End 5) -eq $false -and (Test-HordeNightHour -Hour 0 -Start 1 -End 5) -eq $false) "a night that does not cross midnight (1 to 5)"
     Check ((Test-HordeNightHour -Hour 9 -Start 4 -End 4) -eq $false) "start equal to end is no night"
@@ -61,12 +61,25 @@ try {
     Check ($s.allowed -eq $true -and $s.why -ceq "idle") "21:59, 600 s: allowed (idle)"
     $s = Get-HordeIdleState -Config $cfg -Now (At "22:00:00") -Reader (Known 0)
     Check ($s.allowed -eq $true -and $s.why -ceq "night" -and $s.night) "22:00, 0 s: allowed (night)"
-    $s = Get-HordeIdleState -Config $cfg -Now (At "07:59:59") -Reader (Known 0)
-    Check ($s.allowed -eq $true -and $s.why -ceq "night") "07:59, 0 s: allowed (night)"
-    $s = Get-HordeIdleState -Config $cfg -Now (At "08:00:00") -Reader (Known 599)
-    Check ($s.allowed -eq $false -and $s.why -ceq "busy" -and $s.night -eq $false) "08:00, 599 s: not allowed"
-    $s = Get-HordeIdleState -Config $cfg -Now (At "08:00:00") -Reader (Known 600)
-    Check ($s.allowed -eq $true -and $s.why -ceq "idle") "08:00, 600 s: allowed (idle)"
+    $s = Get-HordeIdleState -Config $cfg -Now (At "06:59:59") -Reader (Known 0)
+    Check ($s.allowed -eq $true -and $s.why -ceq "night") "06:59, 0 s: allowed (night)"
+    $s = Get-HordeIdleState -Config $cfg -Now (At "07:00:00") -Reader (Known 599)
+    Check ($s.allowed -eq $false -and $s.why -ceq "busy" -and $s.night -eq $false) "07:00, 599 s: not allowed"
+    $s = Get-HordeIdleState -Config $cfg -Now (At "07:00:00") -Reader (Known 600)
+    Check ($s.allowed -eq $true -and $s.why -ceq "idle") "07:00, 600 s: allowed (idle)"
+    # T-0655: the NET's own gate runs see night to 08:00 so a unit it starts 07:00 to 07:15 is not held for idle; the fleet's rule is untouched.
+    $nc = Get-HordeNetIdleConfig -Config $cfg
+    Check ($nc.nightEndHour -eq 8 -and $nc.nightStartHour -eq 22 -and $nc.idleSeconds -eq 600 -and $cfg.nightEndHour -eq 7) "the net's idle config ends the night at 8 and leaves the start, the threshold and the fleet's own config alone"
+    $s = Get-HordeIdleState -Config $nc -Now (At "07:10:00") -Reader (Known 0)
+    Check ($s.allowed -eq $true -and $s.why -ceq "night") "07:10, 0 s, the net's gate: allowed (night)"
+    $s = Get-HordeIdleState -Config $cfg -Now (At "07:10:00") -Reader (Known 0)
+    Check ($s.allowed -eq $false -and $s.why -ceq "busy") "07:10, 0 s, the fleet's gate: still not allowed (22:00 to 07:00 stands)"
+    $s = Get-HordeIdleState -Config $nc -Now (At "08:00:00") -Reader (Known 0)
+    Check ($s.allowed -eq $false) "08:00, 0 s, the net's gate: day again"
+    $late = [pscustomobject]@{ ok = $true; idleSeconds = 600; nightStartHour = 22; nightEndHour = 10; findings = @(); path = "" }
+    Check ((Get-HordeNetIdleConfig -Config $late).nightEndHour -eq 10) "a settings file that ends the night after 8 is kept for the net"
+    $hsText = [System.IO.File]::ReadAllText((Join-Path $root "tools\HeavySlot.ps1"))
+    Check ($hsText -match '(?m)^\s*if \(\$NetRun\) \{ \$idleCfg = Get-HordeNetIdleConfig -Config \$idleCfg \}') "HeavySlot gives the net's idle config to -NetRun runs only"
     $s = Get-HordeIdleState -Config $cfg -Now (At "13:05:09") -Reader (Known 4000)
     Check ($s.time -ceq "13:05:09" -and $s.idleSeconds -eq 4000 -and $s.needSeconds -eq 600 -and $s.idleKnown) "the state carries the time, the seconds and the threshold it used"
 

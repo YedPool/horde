@@ -2,7 +2,7 @@
 # (tools/HeavySlot.ps1). T-0331.
 #
 # THE FOUNDER'S RULE (2026-10-22). Every test suite, mutation run, heavy-slot run, guard run and review
-# starts only when the PC has had NO keyboard or mouse input for 10 minutes, or at night (22:00 to 08:00
+# starts only when the PC has had NO keyboard or mouse input for 10 minutes, or at night (22:00 to 07:00
 # local). A run already going may finish. This file answers the question; it starts and stops nothing.
 #
 # WHAT "INPUT" MEANS. Windows' GetLastInputInfo: the last real keyboard or mouse event of the logged-on
@@ -20,7 +20,7 @@
 # THE SETTINGS of the module "idle", in <HORDE_HOME>\settings\idle.json:
 #   idleSeconds     how long without input counts as idle (default 600)
 #   nightStartHour  the first hour of night, 0 to 23 (default 22)
-#   nightEndHour    the hour night ends, 0 to 24 (default 8); the end hour itself is day. 0 and 24 for
+#   nightEndHour    the hour night ends, 0 to 24 (default 7); the end hour itself is day. 0 and 24 for
 #                   start and end make every hour night, which a test of the gate uses to stand clear of
 #                   the machine's real clock.
 # A settings file that fails its checks is refused with its findings; the defaults never stand in.
@@ -40,7 +40,7 @@ function Get-HordeIdleSettingsDeclaration {
            what = "Seconds without keyboard or mouse input after which the PC counts as idle." },
         @{ name = "nightStartHour"; kind = "whole"; default = 22; min = 0; max = 23
            what = "The first local hour of night, 0 to 23." },
-        @{ name = "nightEndHour"; kind = "whole"; default = 8; min = 0; max = 24
+        @{ name = "nightEndHour"; kind = "whole"; default = 7; min = 0; max = 24
            what = "The local hour night ends at, 0 to 24; that hour itself is day." }
     ))
 }
@@ -59,11 +59,21 @@ function Get-HordeIdleConfig {
     return [pscustomobject]@{ ok = $true; idleSeconds = [int]$s.values.idleSeconds; nightStartHour = [int]$s.values.nightStartHour; nightEndHour = [int]$s.values.nightEndHour; findings = @(); path = "" + $s.path }
 }
 
+function Get-HordeNetIdleConfig {
+    # The idle settings the NIGHTLY NET's own gate runs use (tools/HeavySlot.ps1 -NetRun, T-0655). The fleet's night stays
+    # whatever the settings say (22:00 to 07:00 by default); the net's window runs to 07:30 and it starts a unit up to 07:15,
+    # and the gate knows whole hours only, so for the net's runs the night ends at hour 8 at the earliest. The net refuses
+    # every start after its own cutoff, so nothing starts between 07:30 and 08:00. A settings file that ends the night later
+    # than 8 is kept; the start hour is never touched.
+    param([Parameter(Mandatory = $true)]$Config, [int]$NetEndHour = 8)
+    return [pscustomobject]@{ ok = $Config.ok; idleSeconds = $Config.idleSeconds; nightStartHour = $Config.nightStartHour; nightEndHour = [math]::Max([int]$Config.nightEndHour, $NetEndHour); findings = $Config.findings; path = $Config.path }
+}
+
 function Test-HordeNightHour {
     # Is a local hour (0 to 23) inside the night that runs from Start to End? The start hour is night, the
-    # end hour is day; a night that crosses midnight (22 to 8) is both ends of the clock. Start equal to
+    # end hour is day; a night that crosses midnight (22 to 7) is both ends of the clock. Start equal to
     # End is no night at all, and 0 to 24 is every hour.
-    param([int]$Hour, [int]$Start = 22, [int]$End = 8)
+    param([int]$Hour, [int]$Start = 22, [int]$End = 7)
     if ($Start -eq $End) { return $false }
     if ($Start -lt $End) { return ($Hour -ge $Start -and $Hour -lt $End) }
     return ($Hour -ge $Start -or $Hour -lt $End)

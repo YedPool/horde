@@ -6,7 +6,7 @@
 #       [-ScriptArgs <a>,<b> | -ArgsFile <args.json>] [-Out <log>] [-MinFreeGB 3] [-MinCommitHeadroomGB 0] [-WaitSeconds 7200]
 #       [-RunSeconds 3600] [-NetRun]
 # A RUN STARTS ONLY WHEN THE PC IS IDLE OR IT IS NIGHT (founder rule, 2026-10-22): 10 minutes without keyboard
-# or mouse input, or 22:00 to 08:00 local; core/IdleState.ps1 says what counts, and <HORDE_HOME>\settings\idle.json
+# or mouse input, or 22:00 to 07:00 local; core/IdleState.ps1 says what counts, and <HORDE_HOME>\settings\idle.json
 # sets the thresholds. There is no switch to skip it: a suite that must stand clear of the machine's clock points
 # HORDE_HOME at a folder whose idle.json makes every hour night (nightStartHour 0, nightEndHour 24).
 # THE RUN'S ARGUMENTS. -ScriptArgs is split on commas, and each piece loses one layer of matching quotes:
@@ -339,6 +339,8 @@ $main = {
     Write-HordeHeavySlotLine ("heavy-slot: waiting for the slot " + $SlotName + " for " + $Script)
     $idleCfg = Get-HordeIdleConfig
     if (-not $idleCfg.ok) { throw ($idleCfg.findings -join " ") }
+    # The net's own gate runs (-NetRun) see its night to 08:00, so a unit it starts from 07:00 to 07:15 is not held for ten idle minutes; every other run keeps the fleet's 22:00 to 07:00 (T-0655).
+    if ($NetRun) { $idleCfg = Get-HordeNetIdleConfig -Config $idleCfg }
     # WAIT FIRST, TAKE LAST (core/HeavySlotAcquire.ps1): idle-or-night, then memory, then the slot, each
     # checked again after the take; nothing is held while waiting for any of them, and -WaitSeconds
     # bounds the whole. The slot itself is waited for in slices, so Ctrl+C is seen between them: one long

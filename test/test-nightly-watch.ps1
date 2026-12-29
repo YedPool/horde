@@ -24,7 +24,7 @@ function Get-XmlWith { param([string]$Boundary = "2026-11-04T22:00:00", [string]
 }
 
 function RanLog { param([string]$D, [string]$Next)
-    return @(($D + "T22:00:05 nightly net " + $D + ": window open, cutoff " + $Next + "T06:15:00, repos a"), ($Next + "T06:20:00 report written: x"), ($Next + "T06:20:30 report sent to M (exit 0)"))
+    return @(($D + "T22:00:05 nightly net " + $D + ": window open, cutoff " + $Next + "T07:15:00, repos a"), ($Next + "T06:20:00 report written: x"), ($Next + "T06:20:30 report sent to M (exit 0)"))
 }
 
 Write-Host ""
@@ -66,7 +66,7 @@ $v = Get-HordeNightlyWatchVerdict -Date $D -LogText $ran -ReportNames @("2026-11
 Check ((G $v "status") -ceq "RAN") "only the headline line counts as below the floor"
 $v = Get-HordeNightlyWatchVerdict -Date $D -LogText $ran -ReportNames @("2026-11-03.txt") -ReportText "Nightly net 2026-11-03: x. COMPLETE.`nunit says INCOMPLETE: not the headline"
 Check ((G $v "incomplete") -eq $false) "only the headline line counts as INCOMPLETE"
-$v = Get-HordeNightlyWatchVerdict -Date "2026-11-01" -LogText ("2026-11-01T21:00:03 nightly net 2026-11-01: window CLOSED, cutoff 2026-11-01T06:15:00, repos a`n2026-11-01T21:00:03 outside the night window (22:00 to 06:30): nothing run") -ReportNames @("2026-11-01-REFUSED.txt")
+$v = Get-HordeNightlyWatchVerdict -Date "2026-11-01" -LogText ("2026-11-01T21:00:03 nightly net 2026-11-01: window CLOSED, cutoff 2026-11-01T07:15:00, repos a`n2026-11-01T21:00:03 outside the night window (22:00 to 06:30): nothing run") -ReportNames @("2026-11-01-REFUSED.txt")
 Check ((G $v "status") -ceq "REFUSED" -and (G $v "missed") -eq $true) "11-01 as it really was: a window CLOSED line at 21:00, a REFUSED file, no report, is REFUSED"
 $v = Get-HordeNightlyWatchVerdict -Date "2026-11-01" -LogText "2026-11-01T21:00:03 nightly net 2026-11-01: window CLOSED, x" -ReportNames @()
 Check ((G $v "status") -ceq "REFUSED") "a window CLOSED line alone is REFUSED"
@@ -114,6 +114,24 @@ Check ((Joined (Get-HordeNightlyWatchTaskFindings -TaskXml (Get-XmlWith -Boundar
 Check ((Joined (Get-HordeNightlyWatchTaskFindings -TaskXml (Get-XmlWith -Trigger $false))) -like "*no trigger*") "a task with no trigger is a finding"
 Check ((Joined (Get-HordeNightlyWatchTaskFindings -TaskXml "not xml at all")) -like "*could not be parsed*") "unreadable XML is a finding"
 Check (@(Get-HordeNightlyWatchTaskFindings -TaskXml (Get-XmlWith -SettingsEnabled "false" -Boundary "2026-10-23T21:00:00-05:00")).Count -eq 2) "two faults are two findings"
+# T-0655: a task still on its old settings says so. Real XML shapes: the scheduler writes ExecutionTimeLimit in Settings and the daily trigger's StartBoundary.
+function Get-XmlLimit { param([string]$Limit = "", [string]$Boundary = "2026-11-04T22:00:00")
+    $lim = $(if ($Limit -ne "") { '<ExecutionTimeLimit>' + $Limit + '</ExecutionTimeLimit>' } else { '' })
+    return ('<?xml version="1.0"?><Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><Triggers><CalendarTrigger><StartBoundary>' + $Boundary + '</StartBoundary><Enabled>true</Enabled></CalendarTrigger><LogonTrigger><Enabled>true</Enabled><Delay>PT5M</Delay></LogonTrigger></Triggers><Settings><Enabled>true</Enabled>' + $lim + '</Settings></Task>')
+}
+foreach ($kind in @("net", "retry")) {
+    Check ((Joined (Get-HordeNightlyWatchTaskFindings -TaskXml (Get-XmlLimit -Limit "PT8H30M") -Kind $kind)) -like "*execution time limit is PT8H30M, below PT10H30M*") ("a " + $kind + " task still at PT8H30M is a finding")
+    Check ((Joined (Get-HordeNightlyWatchTaskFindings -TaskXml (Get-XmlLimit -Limit "PT10H29M") -Kind $kind)) -like "*below PT10H30M*") ("a " + $kind + " task one minute short (PT10H29M) is a finding")
+    Check (@(Get-HordeNightlyWatchTaskFindings -TaskXml (Get-XmlLimit -Limit "PT10H30M") -Kind $kind).Count -eq 0) ("a " + $kind + " task at PT10H30M is clean")
+    Check (@(Get-HordeNightlyWatchTaskFindings -TaskXml (Get-XmlLimit -Limit "P1DT2H") -Kind $kind).Count -eq 0 -and @(Get-HordeNightlyWatchTaskFindings -TaskXml (Get-XmlLimit -Limit "PT0S") -Kind $kind).Count -eq 0 -and @(Get-HordeNightlyWatchTaskFindings -TaskXml (Get-XmlLimit) -Kind $kind).Count -eq 0) ("a " + $kind + " task with a longer limit, no limit (PT0S) or none written is clean")
+}
+Check (@(Get-HordeNightlyWatchTaskFindings -TaskXml (Get-XmlLimit -Limit "PT8H30M")).Count -eq 0) "without a kind the limit is not judged"
+Check (@(Get-HordeNightlyWatchTaskFindings -TaskXml (Get-XmlLimit -Limit "PT8H30M") -Kind "watch").Count -eq 0) "the watcher task's limit is not judged"
+Check ((Joined (Get-HordeNightlyWatchTaskFindings -TaskXml (Get-XmlLimit -Boundary "2026-11-04T07:15:00") -Kind "watch")) -like "*watcher task starts at 07:15, before the night ends at 07:30*") "a watcher trigger at 07:15 is a finding"
+Check ((Joined (Get-HordeNightlyWatchTaskFindings -TaskXml (Get-XmlLimit -Boundary "2026-11-04T07:29:00") -Kind "watch")) -like "*starts at 07:29*") "and so is one minute before 07:30"
+Check (@(Get-HordeNightlyWatchTaskFindings -TaskXml (Get-XmlLimit -Boundary "2026-11-04T07:30:00") -Kind "watch").Count -eq 0 -and @(Get-HordeNightlyWatchTaskFindings -TaskXml (Get-XmlLimit -Boundary "2026-11-04T08:00:00") -Kind "watch").Count -eq 0) "07:30 and 08:00 are clean; the logon trigger has no time and is never judged"
+Check (@(Get-HordeNightlyWatchTaskFindings -TaskXml (Get-XmlLimit -Boundary "2026-11-04T07:15:00") -Kind "net").Count -eq 0) "a net task's 22:00 boundary logic is not the watcher's: only a watcher is judged on its time"
+Check ((ConvertFrom-HordeTaskDurationMinutes -Text "PT10H30M") -eq 630 -and (ConvertFrom-HordeTaskDurationMinutes -Text "P1DT1H") -eq 1500 -and (ConvertFrom-HordeTaskDurationMinutes -Text "PT90S") -eq 1.5 -and $null -eq (ConvertFrom-HordeTaskDurationMinutes -Text "ten hours") -and $null -eq (ConvertFrom-HordeTaskDurationMinutes -Text "PT")) "durations read as minutes and nonsense is $null"
 
 Write-Host ""
 Write-Host "--- the memory, and what each morning does ---" -ForegroundColor Cyan
@@ -198,7 +216,7 @@ foreach ($pc in $phoneCases) {
 Write-Host ""
 Write-Host "--- a NOT REPORTED night and the PC's last boot (T-0397) ---" -ForegroundColor Cyan
 # The real shape of 2026-11-04: window open 22:00:02, last line 22:57:17, the PC restarted at 23:02:20, no report.
-$killedLog = "2026-11-04T22:00:02 nightly net 2026-11-04: window open, cutoff 2026-11-05T06:15:00, repos a`n2026-11-04T22:57:17 order: a"
+$killedLog = "2026-11-04T22:00:02 nightly net 2026-11-04: window open, cutoff 2026-11-05T07:15:00, repos a`n2026-11-04T22:57:17 order: a"
 function KillVerdict { param($Boot, [string[]]$Names = @()) return (Get-HordeNightlyWatchVerdict -Date "2026-11-04" -LogText $killedLog -ReportNames $Names -BootTime $Boot) }
 $kv = KillVerdict ([datetime]"2026-11-04 23:02:20")
 Check ((G $kv "status") -ceq "NOT REPORTED" -and (G $kv "detail") -like "*the PC restarted at 23:02 and killed the run*" -and (G $kv "rebootAt") -ceq "23:02") "a boot inside the run says the PC restarted at that time"
@@ -303,7 +321,7 @@ try {
     Write-Host "--- the real script: 11-01 as it was, a window CLOSED line at 21:00 and no report ---" -ForegroundColor Cyan
     $rig = New-Rig
     Add-Night $rig "2026-10-31" "2026-11-01"
-    Add-Content -LiteralPath (Join-Path $rig.work "nightly.log") -Value @("2026-11-01T21:00:03 nightly net 2026-11-01: window CLOSED, cutoff 2026-11-01T06:15:00, repos a", "2026-11-01T21:00:03 outside the night window (22:00 to 06:30): nothing run") -Encoding Ascii
+    Add-Content -LiteralPath (Join-Path $rig.work "nightly.log") -Value @("2026-11-01T21:00:03 nightly net 2026-11-01: window CLOSED, cutoff 2026-11-01T07:15:00, repos a", "2026-11-01T21:00:03 outside the night window (22:00 to 06:30): nothing run") -Encoding Ascii
     [System.IO.File]::WriteAllText((Join-Path $rig.work "reports\2026-11-01-REFUSED.txt"), "NIGHTLY NET 2026-11-01: NOT RUN`n")
     $r = Invoke-Watch $rig "2026-11-02 08:00" -Founder $true
     $alarm = AlarmText $rig "2026-11-01"
@@ -368,6 +386,20 @@ try {
     }
 
     Write-Host ""
+    Write-Host "--- the real script: stale retry and watcher tasks report themselves (T-0655) ---" -ForegroundColor Cyan
+    $xmlRetryOld = Join-Path $work "retry-old.xml"; $xmlWatchOld = Join-Path $work "watch-old.xml"
+    [System.IO.File]::WriteAllText($xmlRetryOld, (Get-XmlLimit -Limit "PT8H30M"))
+    [System.IO.File]::WriteAllText($xmlWatchOld, (Get-XmlLimit -Limit "PT10H30M" -Boundary "2026-11-04T07:15:00"))
+    $rig = New-Rig
+    Add-Night $rig "2026-11-03" "2026-11-04"
+    $r = Invoke-Watch $rig "2026-11-04 08:00" -More @("-Plan", "-RetryTaskXmlFile", $xmlRetryOld, "-WatchTaskXmlFile", $xmlWatchOld)
+    Check ($r.out -like "*PLAN task: retry task: *PT8H30M*" -and $r.out -like "*PLAN task: watcher task: *07:15*") ("the watcher reads the retry and watcher tasks and names both stale settings (" + $r.out + ")")
+    $rig = New-Rig
+    Add-Night $rig "2026-11-03" "2026-11-04"
+    $r = Invoke-Watch $rig "2026-11-04 08:00" -More @("-Plan")
+    Check ($r.out -notlike "*PLAN task:*") "with only the net's XML given, the real scheduler is never read for the other two and nothing is said"
+
+    Write-Host ""
     Write-Host "--- the real script: one channel failing leaves the other, all failing is non-zero ---" -ForegroundColor Cyan
     $rig = New-Rig -HordeExit 1
     $r = Invoke-Watch $rig "2026-11-04 08:00" -Founder $true
@@ -416,12 +448,12 @@ try {
     Write-Host ""
     Write-Host "--- the real script: a restart that killed the run is named (T-0397) ---" -ForegroundColor Cyan
     $rig = New-Rig
-    Add-Content -LiteralPath (Join-Path $rig.work "nightly.log") -Value @("2026-11-03T22:00:02 nightly net 2026-11-03: window open, cutoff 2026-11-04T06:15:00, repos a", "2026-11-03T22:57:17 order: a") -Encoding Ascii
+    Add-Content -LiteralPath (Join-Path $rig.work "nightly.log") -Value @("2026-11-03T22:00:02 nightly net 2026-11-03: window open, cutoff 2026-11-04T07:15:00, repos a", "2026-11-03T22:57:17 order: a") -Encoding Ascii
     $r = Invoke-Watch $rig "2026-11-04 08:00" -Founder $true -Boot "2026-11-03 23:02:20"
     Check ((AlarmText $rig "2026-11-03") -like "*NOT REPORTED*the PC restarted at 23:02 and killed the run*") "M is told the PC restarted at the boot time"
     Check ((Lines $rig.hrec).Count -eq 1 -and (Lines $rig.hrec)[0] -like "*the PC restarted at 23:02*" -and (Lines $rig.hrec)[0] -notlike "*did not run*") "and so is the phone"
     $rig = New-Rig
-    Add-Content -LiteralPath (Join-Path $rig.work "nightly.log") -Value @("2026-11-03T22:00:02 nightly net 2026-11-03: window open, cutoff 2026-11-04T06:15:00, repos a", "2026-11-03T22:57:17 order: a") -Encoding Ascii
+    Add-Content -LiteralPath (Join-Path $rig.work "nightly.log") -Value @("2026-11-03T22:00:02 nightly net 2026-11-03: window open, cutoff 2026-11-04T07:15:00, repos a", "2026-11-03T22:57:17 order: a") -Encoding Ascii
     $r = Invoke-Watch $rig "2026-11-04 08:00" -Boot "2026-11-04 07:45:00"
     Check ((AlarmText $rig "2026-11-03") -like "*NOT REPORTED*killed or crashed midway*" -and (AlarmText $rig "2026-11-03") -notlike "*restarted*") "a boot after the window is not blamed"
 
